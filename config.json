@@ -1,0 +1,43 @@
+{
+  "physics": {
+    "default_dt": 0.016,
+    "max_dt": 0.05,
+    "min_dt": 0.001,
+    "gravity": [0.0, -9.81],
+    "sub_steps": 4,
+    "max_bodies": 1000
+  },
+  "simulation": {
+    "default_solver": "verlet",
+    "collision_iterations": 10,
+    "sleep_threshold": 0.01,
+    "warm_starting": true
+  },
+  "rendering": {
+    "fps_cap": 60,
+    "antialiasing": true,
+    "grid_visible": true,
+    "grid_spacing": 1.0,
+    "show_velocity_vectors": false,
+    "show_force_vectors": false
+  },
+  "viewport_2d": {
+    "initial_view": [-10, -7.5, 20, 15],
+    "zoom_min": 0.1,
+    "zoom_max": 200,
+    "background_color": "#fafbfc",
+    "grid_color": "#e8ecf0",
+    "axis_color": "#334155"
+  },
+  "theme": {
+    "default": "light"
+  },
+  "trial": {
+    "max_bodies": 3,
+    "max_duration_seconds": 300,
+    "reminder_interval_seconds": 1800
+  },
+  "language": {
+    "code": "zh"
+  }
+}

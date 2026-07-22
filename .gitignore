@@ -1,0 +1,15 @@
+__pycache__/
+*.pyc
+*.pyo
+*.log
+.vscode/
+logs/
+temp/
+dist/
+build/
+*.spec
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
