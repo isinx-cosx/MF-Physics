@@ -21,17 +21,17 @@
 - [x] Git 初始化
 
 ### 1.2 Core 层 ✅
-- [x] `physics_object.py` — PhysicsObject 统一结果容器
-- [x] `registry.py` — @register + dispatch + LRU 缓存
-- [x] `body.py` — Body + Material（2D/3D 统一物体模型）
-- [x] `force.py` — Gravity / Spring / Drag / ConstantForce / Buoyancy / ForceField
-- [x] `world.py` — World 世界容器（step / state / reset / 碰撞检测）
-- [x] `solver.py` — Euler / Verlet / RK4 求解器
-- [x] `scene.py` — Scene + Camera2D 场景图
+- [ ] `physics_object.py` — PhysicsObject 统一结果容器
+- [ ] `registry.py` — @register + dispatch + LRU 缓存
+- [ ] `body.py` — Body + Material（2D/3D 统一物体模型）
+- [ ] `force.py` — Gravity / Spring / Drag / ConstantForce / Buoyancy / ForceField
+- [ ] `world.py` — World 世界容器（step / state / reset / 碰撞检测）
+- [ ] `solver.py` — Euler / Verlet / RK4 求解器
+- [ ] `scene.py` — Scene + Camera2D 场景图
 
 ### 1.3 Utils 层 ✅
-- [x] `units.py` — 单位转换 + 20+ 物理常数
-- [x] `config_manager.py` — ConfigManager 单例
+- [ ] `units.py` — 单位转换 + 20+ 物理常数
+- [ ] `config_manager.py` — ConfigManager 单例
 
 ### 1.4 Mechanics 模块 ⏳
 - [ ] `rigid_body.py` — 刚体动力学
