@@ -1,0 +1,352 @@
+// mechanics_api.cpp — 世界与刚体动力学的 JSON 分发层。
+//
+// 注册 7 个 action：
+//   world_create / world_reset / world_add_body / world_remove_body /
+//   world_step / world_state / world_forces
+//
+// 一条贯穿始终的约定：**返回的是全量快照**。物理系统的增量在数值上不稳定，
+// 用增量重放会累积漂移；快照每帧覆盖，前端永远与引擎一致。
+//
+// 受力的两个出口用同一份计算（force/forces.hpp）：
+//   · `world_state` 里每个刚体带 `forces` 数组 —— 界面不用再发一次请求；
+//   · `world_forces` 单独问一个刚体 —— 调试时更省事。
+
+#include "api_helpers.h"
+#include "json.hpp"
+#include "registry.hpp"
+
+#include "core/body.hpp"
+#include "core/integrator.hpp"
+#include "core/vec.hpp"
+#include "core/world.hpp"
+#include "force/forces.hpp"
+
+#include <string>
+
+namespace {
+
+using mf::api::arg_error;
+using mf::api::get_bool_opt;
+using mf::api::get_double;
+using mf::api::get_double_opt;
+using mf::api::get_int;
+using mf::api::get_int_opt_bounded;
+using mf::api::get_string_opt;
+using mf::api::make_handler;
+using mf::json::Value;
+
+using mf::Body;
+using mf::BodyKind;
+using mf::ForceReport;
+using mf::ShapeKind;
+using mf::Vec2;
+using mf::World;
+
+/// 引擎里同时存在的刚体上限。上限的作用是防止一次调用就分配出一个跑不完的东西。
+constexpr int kMaxBodies = 1000;
+
+bool same(const char* a, const char* b) {
+    if (!a || !b) return false;
+    for (int i = 0;; ++i) {
+        if (a[i] != b[i]) return false;
+        if (a[i] == '\0') return true;
+    }
+}
+
+Value vec2_value(const Vec2& v) {
+    Value o = Value::make_object();
+    o.set("x", Value(v.x));
+    o.set("y", Value(v.y));
+    o.set("magnitude", Value(mf::length(v)));
+    return o;
+}
+
+Value forces_value(const ForceReport& r) {
+    Value arr = Value::make_array();
+    for (const auto& f : r.items) {
+        Value o = Value::make_object();
+        o.set("name", Value(f.name));
+        o.set("label", Value(f.label));
+        o.set("fx", Value(f.value.x));
+        o.set("fy", Value(f.value.y));
+        o.set("magnitude", Value(mf::length(f.value)));
+        arr.push_back(std::move(o));
+    }
+    return arr;
+}
+
+Value body_value(const Body& b, const World& w) {
+    const ForceReport fr = mf::analyze_forces(b, w.gravity, w.ground);
+
+    Value o = Value::make_object();
+    o.set("id", Value(static_cast<long long>(b.id)));
+    o.set("x", Value(b.position.x));
+    o.set("y", Value(b.position.y));
+    o.set("vx", Value(b.velocity.x));
+    o.set("vy", Value(b.velocity.y));
+    o.set("angle", Value(b.angle));
+    o.set("angularVelocity", Value(b.angular_velocity));
+    o.set("mass", Value(b.mass));
+    o.set("speed", Value(b.speed()));
+    o.set("kind", Value(b.kind == BodyKind::Static     ? "static"
+                        : b.kind == BodyKind::Kinematic ? "kinematic"
+                                                        : "dynamic"));
+    o.set("shape", Value(b.shape.kind == ShapeKind::Circle ? "circle" : "box"));
+    o.set("radius", Value(b.shape.radius));
+    o.set("halfW", Value(b.shape.half_w));
+    o.set("halfH", Value(b.shape.half_h));
+    o.set("grounded", Value(mf::on_ground(b, w.ground)));
+
+    o.set("forces", forces_value(fr));
+    o.set("net", vec2_value(fr.net));
+    return o;
+}
+
+Value world_header(const World& w) {
+    Value o = Value::make_object();
+    o.set("step", Value(w.step_index()));
+    o.set("time", Value(w.time()));
+    o.set("gravity", vec2_value(w.gravity));
+    o.set("integrator", Value(mf::integrator_name(w.integrator)));
+
+    Value g = Value::make_object();
+    g.set("enabled", Value(w.ground.enabled));
+    g.set("y", Value(w.ground.y));
+    g.set("friction", Value(w.ground.friction));
+    g.set("restitution", Value(w.ground.restitution));
+    o.set("ground", std::move(g));
+
+    o.set("bodyCount", Value(static_cast<long long>(w.body_count())));
+    return o;
+}
+
+void register_all() {
+    // ── world_create ───────────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_create",
+        make_handler(
+            [](const Value& args) {
+                World& w = mf::world();
+
+                if (args.is_object() && args.has("gravity_x")) {
+                    w.gravity.x = get_double(args, "gravity_x");
+                }
+                if (args.is_object() && args.has("gravity_y")) {
+                    w.gravity.y = get_double(args, "gravity_y");
+                }
+                if (args.is_object() && args.has("ground_y")) {
+                    w.ground.y = get_double(args, "ground_y");
+                }
+                if (args.is_object() && args.has("ground_friction")) {
+                    w.ground.friction = get_double(args, "ground_friction");
+                }
+                if (args.is_object() && args.has("ground_restitution")) {
+                    w.ground.restitution = get_double(args, "ground_restitution");
+                }
+                w.ground.enabled = get_bool_opt(args, "ground_enabled", w.ground.enabled);
+
+                if (args.is_object() && args.has("integrator")) {
+                    const std::string name = get_string_opt(args, "integrator", "");
+                    mf::IntegratorKind k{};
+                    if (!mf::integrator_from_name(name.c_str(), k)) {
+                        throw arg_error("integrator 只接受 euler / semi_implicit / verlet / rk4，收到：" +
+                                        name);
+                    }
+                    w.integrator = k;
+                }
+
+                if (get_bool_opt(args, "reset", false)) w.reset();
+
+                Value out = world_header(w);
+                out.set("ok", Value(true));
+                return out;
+            },
+            "{gravity_x?: number, gravity_y?: number, ground_y?: number, "
+            "ground_friction?: number, ground_restitution?: number, "
+            "ground_enabled?: bool, integrator?: string, reset?: bool}"));
+
+    // ── world_reset ────────────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_reset",
+        make_handler(
+            [](const Value&) {
+                mf::world().reset();
+                Value out = world_header(mf::world());
+                out.set("ok", Value(true));
+                return out;
+            },
+            "{}（无参数）"));
+
+    // ── world_add_body ─────────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_add_body",
+        make_handler(
+            [](const Value& args) {
+                World& w = mf::world();
+                if (static_cast<int>(w.body_count()) >= kMaxBodies) {
+                    throw arg_error("刚体数量已达上限 " + std::to_string(kMaxBodies) +
+                                    "。需要更多请分批仿真——单场景刚体数直接决定每帧的"
+                                    "碰撞检测规模。");
+                }
+
+                const std::string shape = get_string_opt(args, "shape", "circle");
+                const Vec2 pos{get_double(args, "x"), get_double(args, "y")};
+                const Vec2 vel{get_double_opt(args, "vx", 0.0),
+                               get_double_opt(args, "vy", 0.0)};
+                const double angle = get_double_opt(args, "angle", 0.0);
+
+                // 材质：按名字取预设，未知名字要报错而不是静默用默认值
+                mf::Material mat = mf::materials::neutral();
+                const std::string matName = get_string_opt(args, "material", "");
+                if (!matName.empty()) {
+                    if (!mf::materials::by_name(matName.c_str(), mat)) {
+                        throw arg_error(
+                            "material 只接受 steel / rubber / ice / wood / stone / foam，收到：" +
+                            matName);
+                    }
+                }
+
+                Body b;
+                b.material = mat;
+
+                if (same(shape.c_str(), "circle")) {
+                    const double radius = get_double_opt(args, "radius", 0.5);
+                    if (!(radius > 0.0)) throw arg_error("radius 必须为正数");
+                    b = Body::make_circle(radius, 1.0, pos);
+                } else if (same(shape.c_str(), "box")) {
+                    const double width = get_double_opt(args, "width", 1.0);
+                    const double height = get_double_opt(args, "height", 1.0);
+                    if (!(width > 0.0) || !(height > 0.0)) {
+                        throw arg_error("width / height 必须为正数");
+                    }
+                    b = Body::make_box(width, height, 1.0, pos, angle);
+                } else {
+                    throw arg_error("shape 只接受 circle / box，收到：" + shape);
+                }
+
+                b.material = mat;
+                b.velocity = vel;
+                b.angle = angle;
+
+                // 质量：未指定时按「密度 × 面积 × 厚度 1 m」估算，
+                // 这样不同材质的同类物体惯量关系才说得通。
+                if (args.is_object() && args.has("mass")) {
+                    b.mass = get_double(args, "mass");
+                    if (!(b.mass > 0.0)) throw arg_error("mass 必须为正数");
+                } else {
+                    b.mass = mat.density * b.shape.area();
+                    if (!(b.mass > 0.0)) b.mass = 1.0;
+                }
+
+                if (get_bool_opt(args, "static", false)) {
+                    b.kind = BodyKind::Static;
+                    b.velocity = Vec2{0.0, 0.0};
+                }
+
+                const int id = w.add_body(b);
+
+                Value out = Value::make_object();
+                out.set("id", Value(static_cast<long long>(id)));
+                const Body* added = w.find(id);
+                if (added) out.set("body", body_value(*added, w));
+                return out;
+            },
+            "{shape: \"circle\"|\"box\", x: number, y: number, radius?: number, "
+            "width?: number, height?: number, mass?: number, vx?: number, vy?: number, "
+            "angle?: number, material?: string, static?: bool}"));
+
+    // ── world_remove_body ──────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_remove_body",
+        make_handler(
+            [](const Value& args) {
+                const long long id = get_int(args, "id");
+                const bool ok = mf::world().remove_body(static_cast<int>(id));
+                Value out = Value::make_object();
+                out.set("ok", Value(ok));
+                if (!ok) {
+                    // 不是错误信封：删一个不存在的 id 是幂等操作，调用方可用它做"确保不在"
+                    out.set("note", Value("该 id 不存在（可能已删除）"));
+                }
+                return out;
+            },
+            "{id: int}"));
+
+    // ── world_step ─────────────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_step",
+        make_handler(
+            [](const Value& args) {
+                const double dt = get_double(args, "dt");
+                if (!(dt > 0.0)) throw arg_error("dt 必须为正数（秒）");
+                const int substeps =
+                    static_cast<int>(get_int_opt_bounded(args, "substeps", 4, 1, 64, "子步数"));
+
+                World& w = mf::world();
+                w.step(dt, substeps);
+
+                Value out = Value::make_object();
+                out.set("step", Value(w.step_index()));
+                out.set("time", Value(w.time()));
+                out.set("bodyCount", Value(static_cast<long long>(w.body_count())));
+                out.set("kineticEnergy", Value(w.kinetic_energy()));
+                out.set("potentialEnergy", Value(w.potential_energy()));
+                out.set("totalEnergy", Value(w.total_energy()));
+                const Vec2 p = w.total_momentum();
+                out.set("momentum", vec2_value(p));
+                out.set("finite", Value(w.all_finite()));
+                return out;
+            },
+            "{dt: number, substeps?: int}"));
+
+    // ── world_state ────────────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_state",
+        make_handler(
+            [](const Value&) {
+                const World& w = mf::world();
+                Value out = world_header(w);
+
+                Value arr = Value::make_array();
+                for (const auto& b : w.bodies()) arr.push_back(body_value(b, w));
+                out.set("bodies", std::move(arr));
+                return out;
+            },
+            "{}（无参数）"));
+
+    // ── world_forces ───────────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_forces",
+        make_handler(
+            [](const Value& args) {
+                const long long raw = get_int(args, "id");
+                const int id = static_cast<int>(raw);
+                const World& w = mf::world();
+                const Body* b = w.find(id);
+                if (!b) {
+                    throw arg_error("找不到 id 为 " + std::to_string(id) +
+                                    " 的刚体。先调 world_state 看现有 id。");
+                }
+                if (!b->is_dynamic()) {
+                    throw arg_error("id " + std::to_string(id) +
+                                    " 是静态刚体，它不受主动力驱动（合外力恒为零是约束的结果）。");
+                }
+
+                const ForceReport fr = mf::analyze_forces(*b, w.gravity, w.ground);
+                Value out = Value::make_object();
+                out.set("id", Value(raw));
+                out.set("forces", forces_value(fr));
+                out.set("net", vec2_value(fr.net));
+                out.set("grounded", Value(mf::on_ground(*b, w.ground)));
+                out.set("acceleration", vec2_value(fr.net * b->inv_mass()));
+                return out;
+            },
+            "{id: int}"));
+}
+
+struct Registrar {
+    Registrar() { register_all(); }
+};
+const Registrar g_mechanics_registrar;
+
+}  // namespace

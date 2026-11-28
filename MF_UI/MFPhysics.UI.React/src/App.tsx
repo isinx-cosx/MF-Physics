@@ -1,12 +1,12 @@
 /**
  * App.tsx — 应用外壳。
  *
- * 布局：左侧模式树 / 中央视口 + 时间轴 / 右侧属性 + 输出 / 底部状态栏。
+ * 布局（按需求）：
+ *   左：模式树 │ 中：放置区 + 地面 + 时间轴 │ 右1：属性 + 受力分析 │ 右2：数据与调试
  *
  * 三条贯穿全局的规则：
- *   1. 侧栏哪些模式能点，由**引擎真实注册的 action 集合**决定，
- *      不由界面自己猜。见 selfCheck.ts。
- *   2. 帧循环只决定"何时发 world_step"，物理步长由 dt 决定（见 Timeline.tsx）。
+ *   1. 侧栏哪些模式能点，由**引擎真实注册的 action 集合**决定，不由界面自己猜。
+ *   2. 帧循环只决定"何时发 world_step"，物理步长由用户选的 dt 决定。
  *   3. 物理量不在前端缓存：每次 world_state 拿全量快照直接覆盖。
  */
 
@@ -14,43 +14,52 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Viewport2D from "./components/Viewport2D";
 import Timeline from "./components/Timeline";
 import PropertyPanel from "./components/PropertyPanel";
+import ForcePanel from "./components/ForcePanel";
+import DataPanel from "./components/DataPanel";
 import StatusBar from "./components/StatusBar";
 import {
   MODE_GROUPS,
   MODES,
+  PLANNED_SCENES,
   buildArgs,
   modeById,
   modesOf,
 } from "./lib/engine/engineMap";
 import type { ModeSpec } from "./lib/engine/engineMap";
-import {
-  missingFunctions,
-  modeAvailable,
-  probeEngine,
-} from "./lib/engine/selfCheck";
+import { missingFunctions, modeReady, probeEngine } from "./lib/engine/selfCheck";
 import type { EngineStatus } from "./lib/engine/selfCheck";
-import { asWorldSnapshot } from "./lib/engine/types";
-import type { Envelope, WorldSnapshot } from "./lib/engine/types";
+import { asStepReport, asWorldSnapshot } from "./lib/engine/types";
+import type {
+  BodySnapshot,
+  Envelope,
+  GroundInfo,
+  StepReport,
+} from "./lib/engine/types";
+import { runScenario, seedIfEmpty } from "./lib/engine/scenarios";
 import { engineCall, errorText } from "./lib/bridge";
 
-const EMPTY_WORLD: WorldSnapshot = { bodies: [] };
+const DEFAULT_GROUND: GroundInfo = { enabled: true, y: 0 };
 
 export default function App() {
   const [status, setStatus] = useState<EngineStatus>(() => probeEngine());
-  const [selectedModeId, setSelectedModeId] = useState<string>("physics_info");
+  const [selectedModeId, setSelectedModeId] = useState<string>("scn_free_fall");
   const [argValues, setArgValues] = useState<
     Record<string, number | boolean | string>
   >({});
 
-  const [snapshot, setSnapshot] = useState<WorldSnapshot>(EMPTY_WORLD);
-  const [selectedBodyId, setSelectedBodyId] = useState<number | null>(null);
+  const [bodies, setBodies] = useState<BodySnapshot[]>([]);
+  const [ground, setGround] = useState<GroundInfo>(DEFAULT_GROUND);
+  const [report, setReport] = useState<StepReport | null>(null);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
 
   const [playing, setPlaying] = useState(false);
   const [dt, setDt] = useState(0.016);
   const [substeps, setSubsteps] = useState(4);
   const [speed, setSpeed] = useState(1);
   const [showVelocity, setShowVelocity] = useState(true);
+  const [showForces, setShowForces] = useState(true);
 
+  const [log, setLog] = useState<string[]>([]);
   const [output, setOutput] = useState<{ fn: string; env: Envelope } | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
 
@@ -59,13 +68,51 @@ export default function App() {
     [selectedModeId],
   );
 
-  // ── 启动自检（只做一次）────────────────────────────────────────────────
-  const probedRef = useRef(false);
+  const stepReady = status.reachable && status.functions.has("world_step");
+  const stateReady = status.reachable && status.functions.has("world_state");
+  const addReady = status.reachable && status.functions.has("world_add_body");
+
+  // ── 从引擎拉一次全量快照 ───────────────────────────────────────────────
+  const refresh = useCallback((): void => {
+    if (!stateReady) return;
+    const env = engineCall("world_state", {});
+    if (env.isError) {
+      setLastError(errorText(env));
+      return;
+    }
+    const snap = asWorldSnapshot(env.value);
+    setBodies(snap.bodies);
+    if (snap.ground) setGround(snap.ground);
+    setReport((prev) => ({
+      ...prev,
+      step: snap.step,
+      time: snap.time,
+      bodyCount: snap.bodyCount ?? snap.bodies.length,
+    }));
+  }, [stateReady]);
+
+  // ── 启动：自检 + 空世界时载入示例 ──────────────────────────────────────
+  const bootedRef = useRef(false);
   useEffect(() => {
-    if (probedRef.current) return;
-    probedRef.current = true;
-    setStatus(probeEngine());
+    if (bootedRef.current) return;
+    bootedRef.current = true;
+
+    const st = probeEngine();
+    setStatus(st);
+
+    // 世界为空时摆一个示例，否则用户打开就看到一片空白，
+    // 而"点物体看受力"根本无从触发。
+    if (st.reachable && st.functions.has("world_add_body")) {
+      const seedErr = seedIfEmpty();
+      if (seedErr) setLastError(seedErr);
+      else setLog(["启动：载入示例场景（自由落体）"]);
+    }
   }, []);
+
+  // 自检完成后再拉一次状态（seed 与 state 都是用同一引擎，顺序有依赖）
+  useEffect(() => {
+    if (status.reachable) refresh();
+  }, [status.reachable, refresh]);
 
   // ── 切换模式时重置参数默认值 ───────────────────────────────────────────
   useEffect(() => {
@@ -77,52 +124,93 @@ export default function App() {
   }, [mode.id]);
 
   const missing = useMemo(() => missingFunctions(status), [status]);
-  const stepEnabled = modeAvailable(status, "world_step");
-  const resetEnabled = modeAvailable(status, "world_reset");
-  const editEnabled = modeAvailable(status, "world_set_body");
 
-  const stepDisabledReason = stepEnabled
-    ? ""
-    : status.bridge
-      ? "引擎尚未提供 world_step（Phase 1.2），时间轴暂不可用。"
-      : "引擎桥未注入，物理仿真不可用（浏览器调试属正常状态）。";
-
-  // ── 执行当前选中的模式 ─────────────────────────────────────────────────
+  // ── 执行当前模式 ───────────────────────────────────────────────────────
   const runSelected = useCallback(() => {
+    if (mode.kind === "scenario" && mode.scenario) {
+      const r = runScenario(mode.scenario);
+      setLog(r.log);
+      if (!r.ok) setLastError(r.error ?? "场景加载失败");
+      else setLastError(null);
+      setSelectedId(null);
+      setReport(null);
+      refresh();
+      return;
+    }
+
+    if (!mode.fn) return;
     const env = engineCall(mode.fn, buildArgs(mode, argValues));
-    setOutput({ fn: mode.fn, env });
     setLastError(env.isError ? errorText(env) : null);
-  }, [mode, argValues]);
+
+    // world_state / world_step 每帧都在发，把它们的原文塞进面板既刷屏又没用；
+    // 只保留低频的、能看出契约形状的那些。
+    if (mode.fn !== "world_state" && mode.fn !== "world_step") {
+      setOutput({ fn: mode.fn, env });
+    }
+    if (mode.fn === "world_step") setReport(asStepReport(env.value));
+    refresh();
+  }, [mode, argValues, refresh]);
 
   // ── 单步推进 ───────────────────────────────────────────────────────────
   const stepOnce = useCallback(() => {
+    if (!stepReady) return;
     const env = engineCall("world_step", { dt, substeps });
     if (env.isError) {
       setLastError(errorText(env));
       return;
     }
-    const st = engineCall("world_state", {});
-    if (st.isError) setLastError(errorText(st));
-    else setSnapshot(asWorldSnapshot(st.value));
-  }, [dt, substeps]);
+    setReport(asStepReport(env.value));
+    refresh();
+  }, [stepReady, dt, substeps, refresh]);
 
+  // ── 重置世界 ───────────────────────────────────────────────────────────
   const resetWorld = useCallback(() => {
     setPlaying(false);
-    if (resetEnabled) {
+    if (status.reachable && status.functions.has("world_reset")) {
       const env = engineCall("world_reset", {});
       if (env.isError) setLastError(errorText(env));
     }
-    setSnapshot(EMPTY_WORLD);
-    setSelectedBodyId(null);
-  }, [resetEnabled]);
+    setBodies([]);
+    setSelectedId(null);
+    setReport(null);
+    setLog(["已重置世界"]);
+  }, [status]);
+
+  // ── 在放置区内投放一个物体 ─────────────────────────────────────────────
+  const placeBody = useCallback(
+    (x: number, y: number) => {
+      if (!addReady) {
+        setLastError("引擎尚未提供 world_add_body，无法投放物体。");
+        return;
+      }
+      const env = engineCall("world_add_body", {
+        shape: "circle",
+        x,
+        y,
+        radius: 0.35,
+        mass: 1.5,
+        material: "rubber",
+      });
+      if (env.isError) {
+        setLastError(errorText(env));
+        return;
+      }
+      setLog((prev) => [
+        ...prev,
+        `投放小球（${x.toFixed(2)}, ${y.toFixed(2)}）`,
+      ]);
+      setLastError(null);
+      refresh();
+    },
+    [addReady, refresh],
+  );
 
   // ── 帧循环 ─────────────────────────────────────────────────────────────
   //
-  // 用累加器把"墙钟经过的时间"换算成"要推进多少个固定步长"。
-  // 切回后台标签页时 elapsed 可能达到几秒，必须夹住上限，否则一次循环里
-  // 会推进上千步直接卡死界面。
+  // 用累加器把"墙钟经过的时间"换算成"要推进几个固定步长"。
+  // 切回后台标签页时 elapsed 可达数秒，必须夹上限，否则一次循环推进上千步卡死。
   useEffect(() => {
-    if (!playing || !stepEnabled) return;
+    if (!playing || !stepReady) return;
 
     let raf = 0;
     let last = performance.now();
@@ -136,6 +224,7 @@ export default function App() {
       acc += elapsed * speed;
 
       let stepped = 0;
+      let lastReport: StepReport | null = null;
       while (acc >= dt && stepped < MAX_STEPS_PER_FRAME) {
         const env = engineCall("world_step", { dt, substeps });
         if (env.isError) {
@@ -143,32 +232,35 @@ export default function App() {
           setPlaying(false);
           return;
         }
+        lastReport = asStepReport(env.value);
         acc -= dt;
         stepped += 1;
       }
-      // 追赶不上就丢弃余量，避免 acc 无限增长后突然爆发
       if (acc > dt * MAX_STEPS_PER_FRAME) acc = 0;
 
       if (stepped > 0) {
+        if (lastReport) setReport(lastReport);
         const st = engineCall("world_state", {});
         if (st.isError) {
           setLastError(errorText(st));
           setPlaying(false);
           return;
         }
-        setSnapshot(asWorldSnapshot(st.value));
+        const snap = asWorldSnapshot(st.value);
+        setBodies(snap.bodies);
+        if (snap.ground) setGround(snap.ground);
       }
       raf = requestAnimationFrame(loop);
     };
 
     raf = requestAnimationFrame(loop);
     return () => cancelAnimationFrame(raf);
-  }, [playing, stepEnabled, dt, substeps, speed]);
+  }, [playing, stepReady, dt, substeps, speed]);
 
   const selectedBody =
-    selectedBodyId === null
-      ? null
-      : (snapshot.bodies.find((b) => b.id === selectedBodyId) ?? null);
+    selectedId === null ? null : (bodies.find((b) => b.id === selectedId) ?? null);
+
+  const runLabel = mode.kind === "scenario" ? "载入场景" : "运行";
 
   return (
     <div className="app">
@@ -189,52 +281,70 @@ export default function App() {
           <div className="group" key={group}>
             <div className="group-title">{group}</div>
             {modesOf(group).map((m) => {
-              const available = modeAvailable(status, m.fn);
+              const ready = modeReady(status, m);
               return (
                 <button
                   key={m.id}
                   type="button"
                   className={`mode${m.id === selectedModeId ? " is-active" : ""}${
-                    available ? "" : " is-missing"
+                    ready ? "" : " is-missing"
                   }`}
                   onClick={() => setSelectedModeId(m.id)}
-                  title={
-                    available
-                      ? `${m.fn} — ${m.desc}`
-                      : `引擎未注册 ${m.fn}：${m.desc}`
-                  }
+                  title={ready ? m.desc : `引擎未就绪：${m.desc}`}
                 >
                   <span className="mode-label">{m.label}</span>
-                  {!available && <span className="mode-tag">未实现</span>}
+                  {!ready && <span className="mode-tag">未就绪</span>}
                 </button>
               );
             })}
           </div>
         ))}
+
+        {PLANNED_SCENES.length > 0 && (
+          <div className="group">
+            <div className="group-title">待实现</div>
+            {PLANNED_SCENES.map((p) => (
+              <div className="mode is-planned" key={p.label} title={p.missing}>
+                <span className="mode-label">{p.label}</span>
+                <span className="mode-tag">缺引擎能力</span>
+              </div>
+            ))}
+          </div>
+        )}
       </aside>
 
       <main className="main">
         <div className="mode-bar">
           <div className="mode-bar-text">
             <strong>{mode.label}</strong>
-            <code>{mode.fn}</code>
+            <code>{mode.fn ?? `scenario:${mode.scenario}`}</code>
             <span>{mode.desc}</span>
           </div>
+
+          <label className="toggle">
+            <input
+              type="checkbox"
+              checked={showForces}
+              onChange={(e) => setShowForces(e.target.checked)}
+            />
+            受力
+          </label>
           <label className="toggle">
             <input
               type="checkbox"
               checked={showVelocity}
               onChange={(e) => setShowVelocity(e.target.checked)}
             />
-            速度矢量
+            速度
           </label>
+
           <button
             type="button"
             className="btn btn-primary"
             onClick={runSelected}
-            disabled={!modeAvailable(status, mode.fn)}
+            disabled={!modeReady(status, mode)}
           >
-            运行
+            {runLabel}
           </button>
         </div>
 
@@ -263,16 +373,25 @@ export default function App() {
         )}
 
         <Viewport2D
-          snapshot={snapshot}
-          selectedId={selectedBodyId}
-          onSelect={setSelectedBodyId}
+          bodies={bodies}
+          ground={ground}
+          selectedId={selectedId}
+          onSelect={setSelectedId}
+          onPlace={placeBody}
           showVelocity={showVelocity}
+          showForces={showForces}
         />
 
         <Timeline
           playing={playing}
-          enabled={stepEnabled}
-          disabledReason={stepDisabledReason}
+          enabled={stepReady}
+          disabledReason={
+            stepReady
+              ? ""
+              : status.reachable
+                ? "引擎尚未提供 world_step，时间轴不可用。"
+                : "引擎桥未注入，物理仿真不可用（浏览器调试属正常状态）。"
+          }
           dt={dt}
           substeps={substeps}
           speed={speed}
@@ -282,16 +401,31 @@ export default function App() {
           onDtChange={setDt}
           onSubstepsChange={setSubsteps}
           onSpeedChange={setSpeed}
-          stepIndex={snapshot.step}
-          simTime={snapshot.time}
+          stepIndex={report?.step}
+          simTime={report?.time}
         />
       </main>
 
       <aside className="rightbar">
         <PropertyPanel
           body={selectedBody}
-          onClear={() => setSelectedBodyId(null)}
-          editable={editEnabled}
+          onClear={() => setSelectedId(null)}
+          editable={false}
+        />
+        <ForcePanel
+          body={selectedBody}
+          enabled={stateReady}
+          disabledReason={
+            stateReady ? "" : "引擎尚未提供 world_state，拿不到受力数据。"
+          }
+        />
+      </aside>
+
+      <aside className="rightbar2">
+        <DataPanel
+          report={report}
+          log={log}
+          onClearLog={() => setLog([])}
         />
 
         <div className="panel">
@@ -300,14 +434,12 @@ export default function App() {
             {output ? (
               <>
                 <div className="output-fn">{output.fn}</div>
-                <pre className="output-json">
-                  {JSON.stringify(output.env, null, 2)}
-                </pre>
+                <pre className="output-json">{JSON.stringify(output.env, null, 2)}</pre>
               </>
             ) : (
               <div className="panel-empty">
-                点「运行」后用引擎的**原始返回**填充这里 —— 不做美化，
-                避免把错误信封渲染成看起来正常的结果。
+                低频动作的原始返回会显示在这里。world_state / world_step
+                每帧都在发，不在此列 —— 它们的数据在上方面板里。
               </div>
             )}
           </div>
@@ -324,11 +456,7 @@ export default function App() {
       <footer className="app-footer">
         <span>MF-Physics · 引擎 C++17 / 宿主 Rust+Tauri / 界面 React 19</span>
         <span>
-          <button
-            type="button"
-            className="linkbtn"
-            onClick={() => setStatus(probeEngine())}
-          >
+          <button type="button" className="linkbtn" onClick={() => setStatus(probeEngine())}>
             重新自检
           </button>
         </span>

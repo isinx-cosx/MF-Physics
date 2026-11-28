@@ -82,7 +82,8 @@ code {
 
 .app {
   display: grid;
-  grid-template-columns: 208px minmax(0, 1fr) 300px;
+  /* 左：模式树 │ 中：放置区+地面 │ 右1：属性+受力 │ 右2：数据与调试 */
+  grid-template-columns: 196px minmax(0, 1fr) 268px 252px;
   grid-template-rows: 46px minmax(0, 1fr) 28px 24px;
   height: 100%;
   min-height: 0;
@@ -318,6 +319,10 @@ code {
   border-radius: 3px;
 }
 
+.hud-hint {
+  color: var(--text-faint);
+}
+
 .viewport-empty {
   position: absolute;
   inset: 0;
@@ -409,8 +414,135 @@ code {
   flex-direction: column;
   gap: 10px;
   min-height: 0;
+  padding: 10px 8px 10px 0;
+  overflow-y: auto;
+}
+
+/* 用户要求的「在面版右边再加一个面版」：数据与调试 */
+.rightbar2 {
+  grid-row: 2;
+  grid-column: 4;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-height: 0;
   padding: 10px 10px 10px 0;
   overflow-y: auto;
+}
+
+.data-panel .panel-body {
+  max-height: none;
+}
+
+.log-list {
+  margin: 4px 0 0;
+  padding-left: 18px;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-dim);
+}
+
+.log-list li {
+  word-break: break-word;
+}
+
+.mini-btn {
+  margin-left: 8px;
+  padding: 1px 6px;
+  font-size: 10px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 3px;
+}
+
+/* ── 受力分析 ─────────────────────────────────────────────────────────── */
+
+.force-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 0 8px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.force-meta .is-grounded {
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.force-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.force-table th {
+  padding: 3px 2px;
+  font-weight: 600;
+  color: var(--text-faint);
+  text-align: left;
+  border-bottom: 1px solid var(--border);
+}
+
+.force-table td {
+  padding: 4px 2px;
+  border-bottom: 1px dashed var(--border);
+  vertical-align: middle;
+}
+
+.force-table td.num {
+  font-family: var(--mono);
+  white-space: nowrap;
+}
+
+.force-dot {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  margin-right: 5px;
+  border-radius: 50%;
+  vertical-align: middle;
+}
+
+/* 相对大小的横条：一眼看出哪个力占主导，比读数字快 */
+.bar {
+  display: block;
+  width: 54px;
+  height: 3px;
+  margin-top: 2px;
+  overflow: hidden;
+  background: var(--bg-hover);
+  border-radius: 2px;
+}
+
+.bar-fill {
+  display: block;
+  height: 100%;
+}
+
+.force-net {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 8px;
+  padding-top: 6px;
+  font-size: 11px;
+  border-top: 1px solid var(--border);
+}
+
+.force-net .dim {
+  margin-left: 4px;
+  color: var(--text-faint);
+}
+
+.mode.is-planned {
+  opacity: 0.62;
+  cursor: default;
+}
+
+.mode.is-planned:hover {
+  background: transparent;
 }
 
 .panel {

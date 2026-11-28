@@ -13,3 +13,5 @@
 
 registry.cpp
 introspect_api.cpp
+core/world.cpp
+mechanics_api.cpp

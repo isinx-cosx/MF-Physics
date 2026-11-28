@@ -1,33 +1,49 @@
 /**
  * Viewport2D.tsx — 二维物理视口。
  *
- * 为什么用 Canvas 而不是 SVG：
- *   物理视口每帧**全量重绘**。SVG 要靠 DOM 节点 diff 更新，几百个刚体时
- *   节点树比较的开销会超过物理计算本身；Canvas 是同步的一次绘制，
- *   成本与物体数线性相关且完全可控。
+ * 布局对齐需求：
+ *   上方是**放置区**（虚线框，可点击投放物体），下方有一条**地面**横线；
+ *   点选任意物体 → 画出**受力分析图**（重力/支持力/摩擦力/合力），
+ *   同一份数据也送进右侧的「受力分析」面板。
+ *
+ * 为什么用 Canvas 而不是 SVG：视口每帧全量重绘。SVG 要靠 DOM 节点 diff，
+ * 几百个刚体时节点树比较的开销会超过物理计算本身。
  *
  * 坐标约定（必须与引擎一致）：
- *   世界坐标：x 向右、y 向上、单位米。
- *   屏幕坐标：x 向右、y 向下、单位 CSS 像素。
- *   所以 y 必须翻转 —— 只在一个地方翻（worldToScreen），别在别处再翻一次。
+ *   世界：x 右、y 上、单位米，地面在 ground.y（默认 0）。
+ *   屏幕：x 右、y 下、单位 CSS 像素。
+ *   **y 只在一个地方翻转**（worldToScreen），别在别处再翻一次 ——
+ *   两次翻转会互相抵消，表现为"点选总是偏到相反一侧"。
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BodySnapshot, WorldSnapshot } from "../lib/engine/types";
+import type { BodySnapshot, GroundInfo } from "../lib/engine/types";
 
 type Props = {
-  snapshot: WorldSnapshot;
+  bodies: BodySnapshot[];
+  ground: GroundInfo;
   selectedId: number | null;
   onSelect: (id: number | null) => void;
+  /** 在放置区内点击空白处 → 投放一个物体（世界坐标）。 */
+  onPlace: (x: number, y: number) => void;
   showVelocity: boolean;
+  showForces: boolean;
 };
 
-const MIN_PPM = 4; // 每米最少像素（缩小极限）
-const MAX_PPM = 400; // 每米最多像素（放大极限）
-const BASE_PPM = 60;
-/** 速度箭头：1 m/s 对应多少像素。固定比例而非自适应，才能一眼看出快慢变化。 */
-const PX_PER_MPS = 18;
-const MAX_ARROW_PX = 160;
+const MIN_PPM = 4;
+const MAX_PPM = 400;
+const BASE_PPM = 46;
+const PX_PER_MPS = 16;
+const MAX_ARROW_PX = 150;
+
+/**
+ * 放置区的世界坐标范围。
+ *
+ * 刻意用**世界坐标**而不是屏幕比例：这样缩放/平移时放置区跟着场景走，
+ * 用户放物体时看到的位置感是稳定的。若按屏幕比例画，一缩放"能放的位置"
+ * 就变了，同一处点两次会落到不同的物理位置。
+ */
+const ZONE = { x0: -9, x1: 9, top: 8 };
 
 const COLORS = {
   bg: "#fafbfc",
@@ -39,27 +55,34 @@ const COLORS = {
   bodySelected: "#f97316",
   velocity: "#10b981",
   label: "#334155",
-  empty: "#94a3b8",
+  faint: "#94a3b8",
+  groundFill: "#e2e8f0",
+  groundLine: "#475569",
+  zone: "#93c5fd",
+  forceGravity: "#dc2626",
+  forceNormal: "#2563eb",
+  forceFriction: "#d97706",
+  forceDrag: "#64748b",
+  forceNet: "#7c3aed",
 };
 
 export default function Viewport2D({
-  snapshot,
+  bodies,
+  ground,
   selectedId,
   onSelect,
+  onPlace,
   showVelocity,
+  showForces,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [size, setSize] = useState({ w: 0, h: 0 });
-  /** 每米像素数。 */
   const [ppm, setPpm] = useState(BASE_PPM);
-  /** 视口中心对应的世界坐标。 */
-  const [center, setCenter] = useState({ x: 0, y: 0 });
+  const [center, setCenter] = useState({ x: 0, y: 3 });
 
-  const dragRef = useRef<{ px: number; py: number; cx: number; cy: number } | null>(
-    null,
-  );
+  const dragRef = useRef<{ px: number; py: number; cx: number; cy: number } | null>(null);
 
   // ── 尺寸跟随容器 ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -91,13 +114,12 @@ export default function Viewport2D({
 
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    // 之后所有坐标都按 CSS 像素算，DPR 只在这里处理一次
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // DPR 只在这里处理一次
 
-    drawScene(ctx, size, ppm, center, snapshot, selectedId, showVelocity);
-  }, [size, ppm, center, snapshot, selectedId, showVelocity]);
+    drawScene(ctx, size, ppm, center, bodies, ground, selectedId, showVelocity, showForces);
+  }, [size, ppm, center, bodies, ground, selectedId, showVelocity, showForces]);
 
-  // ── 缩放：以光标位置为锚点 ───────────────────────────────────────────────
+  // ── 滚轮缩放：以光标为锚点 ───────────────────────────────────────────────
   const onWheel = useCallback(
     (e: React.WheelEvent<HTMLCanvasElement>) => {
       e.preventDefault();
@@ -107,26 +129,30 @@ export default function Viewport2D({
       const px = e.clientX - rect.left;
       const py = e.clientY - rect.top;
 
-      // 缩放前该像素对应的世界坐标
       const before = screenToWorld(px, py, size, ppm, center);
       const factor = e.deltaY < 0 ? 1.15 : 1 / 1.15;
       const next = clamp(ppm * factor, MIN_PPM, MAX_PPM);
       if (next === ppm) return;
 
-      // 缩放后要让同一个世界坐标仍落在同一个像素上 → 反解新的 center
-      const cx = before.x - (px - size.w / 2) / next;
-      const cy = before.y + (py - size.h / 2) / next;
-
       setPpm(next);
-      setCenter({ x: cx, y: cy });
+      setCenter({
+        x: before.x - (px - size.w / 2) / next,
+        y: before.y + (py - size.h / 2) / next,
+      });
     },
     [size, ppm, center],
   );
 
-  // ── 拖拽平移 ────────────────────────────────────────────────────────────
   const onPointerDown = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+      // 捕获指针，拖动时即使移出画布也能继续收到事件。
+      // 用 try 包住：合成事件（自动化测试 / CDP 注入）没有真实 pointerId，
+      // setPointerCapture 会抛 NotFoundError；那不应该是致命错误。
+      try {
+        (e.target as HTMLCanvasElement).setPointerCapture(e.pointerId);
+      } catch {
+        /* 合成指针没有真实 id，忽略 */
+      }
       dragRef.current = { px: e.clientX, py: e.clientY, cx: center.x, cy: center.y };
     },
     [center],
@@ -136,11 +162,9 @@ export default function Viewport2D({
     (e: React.PointerEvent<HTMLCanvasElement>) => {
       const d = dragRef.current;
       if (!d) return;
-      const dxPx = e.clientX - d.px;
-      const dyPx = e.clientY - d.py;
       setCenter({
-        x: d.cx - dxPx / ppm,
-        y: d.cy + dyPx / ppm,
+        x: d.cx - (e.clientX - d.px) / ppm,
+        y: d.cy + (e.clientY - d.py) / ppm,
       });
     },
     [ppm],
@@ -152,28 +176,44 @@ export default function Viewport2D({
       dragRef.current = null;
       if (!d) return;
       // 位移很小按"点击"处理，否则是平移手势
-      const moved = Math.abs(e.clientX - d.px) + Math.abs(e.clientY - d.py);
-      if (moved > 4) return;
+      if (Math.abs(e.clientX - d.px) + Math.abs(e.clientY - d.py) > 4) return;
 
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const hit = hitTest(
-        e.clientX - rect.left,
-        e.clientY - rect.top,
-        snapshot,
-        size,
-        ppm,
-        center,
-      );
-      onSelect(hit);
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      const hit = hitTest(px, py, bodies, size, ppm, center);
+      if (hit !== null) {
+        onSelect(hit);
+        return;
+      }
+      // 空白处单击只取消选择。
+      // 早期版本是"空白处单击就投放"，问题是：想点中一个球却差了几个像素时，
+      // 会**悄悄多造一个球**，而且新球和原来的球重叠在一起（还没有球间碰撞），
+      // 用户看到的是"球叠在一起了而我什么都没点"。投放改成双击，语义不再有歧义。
+      onSelect(null);
     },
-    [snapshot, size, ppm, center, onSelect],
+    [bodies, size, ppm, center, onSelect],
+  );
+
+  const onDoubleClick = useCallback(
+    (e: React.MouseEvent<HTMLCanvasElement>) => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const w = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, size, ppm, center);
+      const inZone =
+        w.x >= ZONE.x0 && w.x <= ZONE.x1 && w.y >= ground.y && w.y <= ZONE.top;
+      if (inZone) onPlace(w.x, w.y);
+    },
+    [size, ppm, center, ground.y, onPlace],
   );
 
   const resetView = useCallback(() => {
     setPpm(BASE_PPM);
-    setCenter({ x: 0, y: 0 });
+    setCenter({ x: 0, y: 3 });
   }, []);
 
   return (
@@ -186,21 +226,22 @@ export default function Viewport2D({
         onPointerMove={onPointerMove}
         onPointerUp={onPointerUp}
         onPointerCancel={onPointerUp}
+        onDoubleClick={onDoubleClick}
       />
       <div className="viewport-hud">
         <span>{ppm.toFixed(0)} px/m</span>
         <span>
-          中心 ({center.x.toFixed(1)}, {center.y.toFixed(1)}) m
+          ({center.x.toFixed(1)}, {center.y.toFixed(1)}) m
         </span>
+        <span className="hud-hint">双击放置区投放小球</span>
         <button type="button" onClick={resetView}>
           复位视图
         </button>
       </div>
-      {snapshot.bodies.length === 0 && (
+      {bodies.length === 0 && (
         <div className="viewport-empty">
           <strong>场景为空</strong>
-          <span>引擎尚未提供 world_* 动作（Phase 1.2）。</span>
-          <span>左侧「引擎诊断 → 函数清单」可核对当前真实可用的动作。</span>
+          <span>双击「放置区」内任意位置可投放小球，或从左侧载入一个场景。</span>
         </div>
       )}
     </div>
@@ -212,26 +253,14 @@ export default function Viewport2D({
 type Size = { w: number; h: number };
 type Point = { x: number; y: number };
 
-function worldToScreen(
-  wx: number,
-  wy: number,
-  size: Size,
-  ppm: number,
-  center: Point,
-): Point {
+function worldToScreen(wx: number, wy: number, size: Size, ppm: number, center: Point): Point {
   return {
     x: (wx - center.x) * ppm + size.w / 2,
     y: size.h / 2 - (wy - center.y) * ppm,
   };
 }
 
-function screenToWorld(
-  px: number,
-  py: number,
-  size: Size,
-  ppm: number,
-  center: Point,
-): Point {
+function screenToWorld(px: number, py: number, size: Size, ppm: number, center: Point): Point {
   return {
     x: center.x + (px - size.w / 2) / ppm,
     y: center.y - (py - size.h / 2) / ppm,
@@ -249,9 +278,11 @@ function drawScene(
   size: Size,
   ppm: number,
   center: Point,
-  snapshot: WorldSnapshot,
+  bodies: BodySnapshot[],
+  ground: GroundInfo,
   selectedId: number | null,
   showVelocity: boolean,
+  showForces: boolean,
 ): void {
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, size.w, size.h);
@@ -262,13 +293,23 @@ function drawScene(
   const y1 = center.y + size.h / (2 * ppm);
 
   drawGrid(ctx, size, ppm, x0, x1, y0, y1);
+  drawGround(ctx, size, ppm, center, ground, x0, x1);
+  drawPlacementZone(ctx, size, ppm, center, ground);
   drawAxes(ctx, size, ppm, center);
 
-  for (const b of snapshot.bodies) {
-    drawBody(ctx, b, size, ppm, center, b.id === selectedId);
-    if (showVelocity && (b.vx !== 0 || b.vy !== 0)) {
-      drawVelocity(ctx, b, size, ppm, center);
+  for (const b of bodies) drawBody(ctx, b, size, ppm, center, b.id === selectedId);
+
+  const sel = selectedId === null ? null : bodies.find((b) => b.id === selectedId) ?? null;
+
+  if (showVelocity) {
+    for (const b of bodies) {
+      if (b.vx !== 0 || b.vy !== 0) drawVelocity(ctx, b, size, ppm, center);
     }
+  }
+
+  // 受力分析只画选中的那一个：全场都画会糊成一片，失去可读性
+  if (showForces && sel && sel.forces && sel.forces.length > 0) {
+    drawForces(ctx, sel, size, ppm, center);
   }
 }
 
@@ -281,7 +322,6 @@ function drawGrid(
   y0: number,
   y1: number,
 ): void {
-  // 网格间距按缩放自适应：保证相邻线至少 40 px，否则线会挤成一片实色
   const step = niceStep(40 / ppm);
 
   ctx.lineWidth = 1;
@@ -299,7 +339,6 @@ function drawGrid(
   }
   ctx.stroke();
 
-  // 每 5 格一条略深的线，给比例感
   const major = step * 5;
   ctx.strokeStyle = COLORS.gridMajor;
   ctx.beginPath();
@@ -315,10 +354,94 @@ function drawGrid(
   }
   ctx.stroke();
 
-  // 比例尺文字
-  ctx.fillStyle = COLORS.label;
-  ctx.font = "11px ui-monospace, SFMono-Regular, Consolas, monospace";
+  ctx.fillStyle = COLORS.faint;
+  ctx.font = "11px ui-monospace, Consolas, monospace";
   ctx.fillText(`网格 ${formatStep(step)} m`, 10, size.h - 10);
+}
+
+/** 地面：一条实线 + 下方的斜线填充（工程图里"实心地面"的惯用画法）。 */
+function drawGround(
+  ctx: CanvasRenderingContext2D,
+  size: Size,
+  ppm: number,
+  center: Point,
+  ground: GroundInfo,
+  x0: number,
+  x1: number,
+): void {
+  if (!ground.enabled) return;
+
+  const gy = worldToScreen(0, ground.y, size, ppm, center).y;
+  if (gy > size.h + 40) return; // 地面在视口下方很远，不用画
+
+  // 填充
+  ctx.fillStyle = COLORS.groundFill;
+  ctx.fillRect(0, gy, size.w, Math.max(0, size.h - gy));
+
+  // 地面线
+  ctx.strokeStyle = COLORS.groundLine;
+  ctx.lineWidth = 2.5;
+  ctx.beginPath();
+  ctx.moveTo(0, Math.round(gy) + 0.5);
+  ctx.lineTo(size.w, Math.round(gy) + 0.5);
+  ctx.stroke();
+
+  // 斜线纹理
+  ctx.strokeStyle = "#cbd5e1";
+  ctx.lineWidth = 1;
+  ctx.beginPath();
+  const step = 16;
+  for (let sx = -size.h; sx < size.w; sx += step) {
+    ctx.moveTo(sx, gy + size.h);
+    ctx.lineTo(sx + size.h, gy);
+  }
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, gy + 2, size.w, size.h - gy);
+  ctx.clip();
+  ctx.stroke();
+  ctx.restore();
+
+  // 标注
+  ctx.fillStyle = COLORS.groundLine;
+  ctx.font = "12px -apple-system, 'Microsoft YaHei', sans-serif";
+  ctx.fillText(`地面 y = ${ground.y.toFixed(2)} m`, 12, Math.min(size.h - 8, gy + 20));
+
+  // 尺度参考：范围外的地面提示
+  if (x0 > ZONE.x1 || x1 < ZONE.x0) {
+    ctx.fillStyle = COLORS.faint;
+    ctx.fillText("（放置区不在此视野内）", 12, Math.min(size.h - 26, gy + 38));
+  }
+}
+
+/** 放置区：虚线框 + 标签。可点击投放物体。 */
+function drawPlacementZone(
+  ctx: CanvasRenderingContext2D,
+  size: Size,
+  ppm: number,
+  center: Point,
+  ground: GroundInfo,
+): void {
+  const tl = worldToScreen(ZONE.x0, ZONE.top, size, ppm, center);
+  const br = worldToScreen(ZONE.x1, ground.y, size, ppm, center);
+
+  const w = br.x - tl.x;
+  const h = br.y - tl.y;
+  if (w <= 0 || h <= 0) return;
+
+  ctx.save();
+  ctx.setLineDash([7, 5]);
+  ctx.strokeStyle = COLORS.zone;
+  ctx.lineWidth = 1.5;
+  ctx.strokeRect(Math.round(tl.x) + 0.5, Math.round(tl.y) + 0.5, w, h);
+  ctx.restore();
+
+  // 标签放在左上角的内侧，避免被裁掉
+  ctx.fillStyle = "#3b82f6";
+  ctx.font = "12px -apple-system, 'Microsoft YaHei', sans-serif";
+  const labelX = Math.max(8, tl.x + 8);
+  const labelY = Math.max(14, tl.y + 16);
+  ctx.fillText("放置区", labelX, labelY);
 }
 
 function drawAxes(
@@ -328,15 +451,13 @@ function drawAxes(
   center: Point,
 ): void {
   ctx.strokeStyle = COLORS.axis;
-  ctx.lineWidth = 1.5;
+  ctx.lineWidth = 1;
   ctx.beginPath();
-  // x 轴（世界 y = 0）
   const yAtZero = size.h / 2 + center.y * ppm;
   if (yAtZero >= 0 && yAtZero <= size.h) {
     ctx.moveTo(0, Math.round(yAtZero) + 0.5);
     ctx.lineTo(size.w, Math.round(yAtZero) + 0.5);
   }
-  // y 轴（世界 x = 0）
   const xAtZero = size.w / 2 - center.x * ppm;
   if (xAtZero >= 0 && xAtZero <= size.w) {
     ctx.moveTo(Math.round(xAtZero) + 0.5, 0);
@@ -380,11 +501,20 @@ function drawBody(
   ctx.stroke();
   ctx.restore();
 
-  // 静止刚体标注 id，方便与属性面板对上
+  // 质心十字（受力箭头都从这里出发，画出来才对得上）
   if (selected) {
+    ctx.strokeStyle = COLORS.bodySelected;
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(p.x - 5, p.y);
+    ctx.lineTo(p.x + 5, p.y);
+    ctx.moveTo(p.x, p.y - 5);
+    ctx.lineTo(p.x, p.y + 5);
+    ctx.stroke();
+
     ctx.fillStyle = COLORS.label;
     ctx.font = "11px ui-monospace, Consolas, monospace";
-    ctx.fillText(`#${b.id}`, p.x + 8, p.y - 8);
+    ctx.fillText(`#${b.id}`, p.x + 9, p.y - 9);
   }
 }
 
@@ -400,27 +530,123 @@ function drawVelocity(
   if (mag < 1e-9) return;
 
   const lenPx = Math.min(mag * PX_PER_MPS, MAX_ARROW_PX);
-  const ux = b.vx / mag;
-  const uy = b.vy / mag;
-  // 屏幕 y 向下 → vy 取负
-  const ex = p.x + ux * lenPx;
-  const ey = p.y - uy * lenPx;
+  arrow(ctx, p.x, p.y, (b.vx / mag) * lenPx, -(b.vy / mag) * lenPx, COLORS.velocity, 1.8);
+}
 
-  ctx.strokeStyle = COLORS.velocity;
-  ctx.fillStyle = COLORS.velocity;
-  ctx.lineWidth = 1.8;
+/**
+ * 受力分析箭头。
+ *
+ * 缩放规则：以**本次最大的力**为基准，最长不超过 96 px。
+ * 用固定比例会出问题 —— 重力 98 N 时摩擦 1 N 的箭头只有 1 px，看不见；
+ * 而按最大值归一化后，力的**相对大小**仍然一目了然，这正是受力图要表达的。
+ */
+function drawForces(
+  ctx: CanvasRenderingContext2D,
+  b: BodySnapshot,
+  size: Size,
+  ppm: number,
+  center: Point,
+): void {
+  const forces = b.forces ?? [];
+  if (forces.length === 0) return;
+
+  let maxMag = 0;
+  for (const f of forces) maxMag = Math.max(maxMag, f.magnitude);
+  if (maxMag <= 0) return;
+
+  const p = worldToScreen(b.x, b.y, size, ppm, center);
+  const scale = 96 / maxMag;
+
+  for (const f of forces) {
+    const dx = f.fx * scale;
+    const dy = -f.fy * scale; // 世界 y 向上 → 屏幕 y 向下
+    if (Math.hypot(dx, dy) < 2) continue;
+    const color = forceColor(f.name);
+    arrow(ctx, p.x, p.y, dx, dy, color, 2.2);
+    labelAt(ctx, f.label, p.x + dx, p.y + dy, color);
+  }
+
+  // 合力：虚线，容易与分力区分
+  if (b.net && b.net.magnitude > 1e-9) {
+    const dx = b.net.x * scale;
+    const dy = -b.net.y * scale;
+    ctx.save();
+    ctx.setLineDash([5, 4]);
+    arrow(ctx, p.x, p.y, dx, dy, COLORS.forceNet, 2.2);
+    ctx.restore();
+    labelAt(ctx, "合力 ΣF", p.x + dx, p.y + dy, COLORS.forceNet);
+  }
+
+  // 地面接触标记（支持力从接触点画出才对，这里简化为质心出发并标注）
+  if (b.grounded) {
+    const half = b.shape === "box" ? (b.halfH ?? 0.5) : (b.radius ?? 0.5);
+    const bottom = worldToScreen(b.x, b.y - half, size, ppm, center);
+    ctx.fillStyle = COLORS.forceNormal;
+    ctx.beginPath();
+    ctx.arc(bottom.x, bottom.y, 3, 0, Math.PI * 2);
+    ctx.fill();
+  }
+}
+
+function forceColor(name: string): string {
+  switch (name) {
+    case "gravity":
+      return COLORS.forceGravity;
+    case "normal":
+      return COLORS.forceNormal;
+    case "friction":
+      return COLORS.forceFriction;
+    case "drag":
+      return COLORS.forceDrag;
+    default:
+      return COLORS.label;
+  }
+}
+
+function labelAt(
+  ctx: CanvasRenderingContext2D,
+  text: string,
+  x: number,
+  y: number,
+  color: string,
+): void {
+  if (!text) return;
+  ctx.font = "11px -apple-system, 'Microsoft YaHei', sans-serif";
+  const w = ctx.measureText(text).width;
+  // 靠右边缘时把标签往左推，避免被裁掉
+  const px = Math.min(x + 6, ctx.canvas.clientWidth - w - 6);
+  ctx.fillStyle = "rgba(255,255,255,0.82)";
+  ctx.fillRect(px - 3, y - 12, w + 6, 15);
+  ctx.fillStyle = color;
+  ctx.fillText(text, px, y - 1);
+}
+
+function arrow(
+  ctx: CanvasRenderingContext2D,
+  x0: number,
+  y0: number,
+  dx: number,
+  dy: number,
+  color: string,
+  width: number,
+): void {
+  const ex = x0 + dx;
+  const ey = y0 + dy;
+
+  ctx.strokeStyle = color;
+  ctx.fillStyle = color;
+  ctx.lineWidth = width;
   ctx.beginPath();
-  ctx.moveTo(p.x, p.y);
+  ctx.moveTo(x0, y0);
   ctx.lineTo(ex, ey);
   ctx.stroke();
 
-  // 箭头
-  const ang = Math.atan2(ey - p.y, ex - p.x);
-  const head = 7;
+  const ang = Math.atan2(dy, dx);
+  const head = Math.max(6, Math.min(10, 4 + width * 2));
   ctx.beginPath();
   ctx.moveTo(ex, ey);
-  ctx.lineTo(ex - head * Math.cos(ang - 0.4), ey - head * Math.sin(ang - 0.4));
-  ctx.lineTo(ex - head * Math.cos(ang + 0.4), ey - head * Math.sin(ang + 0.4));
+  ctx.lineTo(ex - head * Math.cos(ang - 0.42), ey - head * Math.sin(ang - 0.42));
+  ctx.lineTo(ex - head * Math.cos(ang + 0.42), ey - head * Math.sin(ang + 0.42));
   ctx.closePath();
   ctx.fill();
 }
@@ -428,20 +654,20 @@ function drawVelocity(
 function hitTest(
   px: number,
   py: number,
-  snapshot: WorldSnapshot,
+  bodies: BodySnapshot[],
   size: Size,
   ppm: number,
   center: Point,
 ): number | null {
   // 从后往前测：后画的在上层，符合视觉直觉
-  for (let i = snapshot.bodies.length - 1; i >= 0; i--) {
-    const b = snapshot.bodies[i];
+  for (let i = bodies.length - 1; i >= 0; i--) {
+    const b = bodies[i];
     const p = worldToScreen(b.x, b.y, size, ppm, center);
     const r =
       b.shape === "box"
         ? Math.hypot(b.halfW ?? 0.5, b.halfH ?? 0.5) * ppm
         : (b.radius ?? 0.5) * ppm;
-    const tol = Math.max(r, 8);
+    const tol = Math.max(r, 9);
     if (Math.hypot(px - p.x, py - p.y) <= tol) return b.id;
   }
   return null;
