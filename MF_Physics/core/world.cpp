@@ -304,32 +304,76 @@ void World::integrate_one(double h) {
 void World::resolve_ground(Body& b) const {
     if (!ground.enabled || !b.is_dynamic()) return;
 
-    const double half = half_height(b);
-    const double floor = ground.y + half;
-    if (b.position.y >= floor) return;
+    // ① 收集接触点
+    //
+    //   圆：底部一点。
+    //   多边形：**所有**贴地顶点 —— 平板躺平时是两个角同时着地，
+    //   只解一个角会产生假力矩，板子会自己慢慢翻过来。
+    Vec2 pts[4];
+    int npts = 0;
 
-    // 穿透量直接钳回去：比施加"软弹簧"稳定得多，也不会产生虚假的弹性能。
-    b.position.y = floor;
+    if (b.shape.kind == ShapeKind::Circle) {
+        const double r = b.shape.radius;
+        const double floor_y = ground.y + r;
+        if (b.position.y >= floor_y) return;
+        b.position.y = floor_y;
+        pts[npts++] = Vec2{b.position.x, ground.y};
+    } else {
+        Vec2 v[4];
+        const int n = shape_vertices(b, v);
+        double lowest = 1e300;
+        for (int i = 0; i < n; ++i) lowest = std::fmin(lowest, v[i].y);
+        if (lowest >= ground.y) return;
 
-    if (b.velocity.y < 0.0) {
-        const double vy_in = b.velocity.y;
+        // 穿透用**位置修正**抬回去：比软弹簧稳定，也不会凭空产生弹性能
+        const double lift = ground.y - lowest;
+        b.position.y += lift;
+        for (int i = 0; i < n; ++i) {
+            v[i].y += lift;
+            if (v[i].y - ground.y <= 1e-6) pts[npts++] = v[i];
+        }
+        if (npts == 0) return;
+    }
 
-        // 恢复系数与摩擦系数都取**物体自己的**材质 ——
-        // 早期版本读的是 ground.restitution / ground.friction，
-        // 结果所有物体无论材质都弹一样高、滑一样远，
-        // 「多球弹跳对照」这个场景其实是失效的。
-        const double e = clamp(b.material.restitution, 0.0, 1.0);
+    const Vec2 n{0.0, 1.0};  // 地面法线，从地面指向物体
+    const double e = clamp(b.material.restitution, 0.0, 1.0);
+    const double mu_s = b.material.friction_static;
+    const double mu_k = b.material.friction_kinetic;
 
-        // 法向冲量：Jn = (1 + e)·m·|v_in|
-        const double jn = (1.0 + e) * b.mass * (-vy_in);
-        b.velocity.y = -vy_in * e;
+    // ② 逐点求解（法向 + 摩擦，都施加在接触点上 → 会产生力矩）
+    //
+    // ⚠ 地面接触**不**累加进 contact_impulse：受力面板里的"支持力 N"
+    //    由 analyze_forces 解析给出，两边都记会重复计算
+    //    （实测合力直接变成 (1+e)·mg）。
+    for (int k = 0; k < npts; ++k) {
+        const Vec2 r = pts[k] - b.position;
 
-        // 切向（库仑摩擦）：静摩擦先试"完全粘住"，超出 μs·Jn 才降到 μk。
-        // 这正是"临界角"存在的原因 —— 单一系数只会得到"要么不动要么一放就滑"。
-        const double need = -b.velocity.x * b.mass;
-        const double jt = friction_impulse(need, jn, b.material.friction_static,
-                                          b.material.friction_kinetic);
-        b.velocity.x += jt / b.mass;
+        const double vn = dot(point_velocity(b, r), n);
+        if (vn > 0.0) continue;  // 正在离开地面
+
+        const double rn = cross(r, n);
+        const double kn = b.inv_mass() + b.inv_inertia() * rn * rn;
+        if (kn <= 0.0) continue;
+
+        const double jn = -(1.0 + e) * vn / kn;
+        b.velocity += n * (jn * b.inv_mass());
+        b.angular_velocity += b.inv_inertia() * cross(r, n * jn);
+
+        // 摩擦：用接触点速度，球才会滚起来
+        const Vec2 vp = point_velocity(b, r);
+        const Vec2 tan_vec = vp - n * dot(vp, n);
+        const double tl = length(tan_vec);
+        if (tl <= 1e-9) continue;
+
+        const Vec2 t = tan_vec / tl;
+        const double rt = cross(r, t);
+        const double kt = b.inv_mass() + b.inv_inertia() * rt * rt;
+        if (kt <= 0.0) continue;
+
+        const double need = -dot(vp, t) / kt;
+        const double jt = friction_impulse(need, jn, mu_s, mu_k);
+        b.velocity += t * (jt * b.inv_mass());
+        b.angular_velocity += b.inv_inertia() * cross(r, t * jt);
     }
 
     // 静止阈值：不做的话重力每步把物体压进地面一点、法向冲量又弹起一点，

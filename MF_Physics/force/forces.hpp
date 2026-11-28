@@ -124,8 +124,17 @@ inline ForceReport analyze_forces(const Body& b, const Vec2& gravity,
     //    也是不同材质在同一地面上表现不同的前提。
     if (grounded && normal_mag > 0.0) {
         const double mu_k = b.material.friction_kinetic;
-        const double vx = b.velocity.x;
-        if (mu_k > 0.0 && std::fabs(vx) > 1e-4) {
+
+        // 判据用**接触点**的切向速度，不是质心速度。
+        // 纯滚动的球质心在飞速前进，但接触点相对地面速度为零，
+        // 摩擦力应当为 0 —— 用质心速度会把"滚动"误报成一个 5.89 N 的滑动摩擦，
+        // 屏幕上就会出现一个根本没发生的力。
+        const Vec2 rc{0.0, -half_height(b)};
+        const Vec2 vp = b.velocity +
+                        Vec2{-b.angular_velocity * rc.y, b.angular_velocity * rc.x};
+        const double vx = vp.x;
+
+        if (mu_k > 0.0 && std::fabs(vx) > 1e-3) {
             const Vec2 f{-mu_k * normal_mag * (vx > 0.0 ? 1.0 : -1.0), 0.0};
             r.items.push_back({"friction", "摩擦力 f（μk·N）", f});
             r.net += f;

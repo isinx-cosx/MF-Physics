@@ -27,6 +27,14 @@ constexpr int kMaxPolyVerts = 4;
 struct Contact {
     Vec2 normal;          ///< 从 A 指向 B 的单位法线
     double penetration;   ///< 穿透深度（> 0 表示重叠）
+    /**
+     * 接触点（世界坐标）。
+     *
+     * 为什么需要它：摩擦冲量必须施加在**接触点**上，而不是质心上。
+     * 冲量在质心 → 只改变线速度（物体会滑但不转，即"没有滚动"）；
+     * 冲量在接触点 → 同时产生力矩 r × J，这才是球会滚、盒子会翻的根源。
+     */
+    Vec2 point;
 };
 
 /** 圆-圆窄相位。重叠时返回 true。 */
@@ -45,10 +53,13 @@ inline bool circle_circle(const Body& a, const Body& b, Contact& out) {
         // 而不是返回随机值 —— 否则同一初始状态会给出不同结果，破坏可复现性。
         out.normal = Vec2{1.0, 0.0};
         out.penetration = rsum;
+        out.point = a.position;
         return true;
     }
     out.normal = d / dist;
     out.penetration = rsum - dist;
+    // 接触点在 A 表面上、朝 B 的方向
+    out.point = a.position + out.normal * a.shape.radius;
     return true;
 }
 
@@ -141,6 +152,7 @@ inline bool circle_polygon(const Body& circle, const Body& poly, Contact& out) {
 
     const Vec2 dir = best_p - c;  // 圆心 → 表面
     const double dist = std::sqrt(best_d2);
+    out.point = best_p;           // 接触点就在多边形表面上
     if (dist <= 1e-12) {
         out.normal = Vec2{1.0, 0.0};  // 完全重合，取确定性方向
         out.penetration = r;
@@ -208,6 +220,57 @@ inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
     const Vec2 d = b.position - a.position;
     out.normal = dot(d, best_axis) >= 0.0 ? best_axis : best_axis * -1.0;
     out.penetration = best_overlap;
+
+    // 接触点：两侧"共面深度顶点"的质心。
+    //
+    // 为什么不是单纯取最深的那一个顶点：贴面接触（平板躺在斜面上）有两个角
+    // 同时接触，只取一个角会把摩擦冲量施加在偏心位置上，产生**假力矩** ——
+    // 实测表现为滑块在斜面上越滑越快（能量凭空增加），甚至被甩离斜面。
+    // 取同一面上所有深度顶点的质心后，贴面接触的作用点回到面心，力矩自然抵消；
+    // 而真正"角先着地"的情况只有一个顶点满足条件，力矩依然存在，照样会翻。
+    const double tol = std::fmax(out.penetration, 1e-3);
+
+    // 各自最深的那一个顶点（仅作为兜底用）
+    Vec2 pa = va[0];
+    Vec2 pb = vb[0];
+    double best_a = dot(va[0], out.normal);
+    double best_b = dot(vb[0], out.normal);
+    for (int i = 1; i < na; ++i) {
+        const double p = dot(va[i], out.normal);
+        if (p > best_a) {
+            best_a = p;
+            pa = va[i];
+        }
+    }
+    for (int i = 1; i < nb; ++i) {
+        const double p = dot(vb[i], out.normal);
+        if (p < best_b) {
+            best_b = p;
+            pb = vb[i];
+        }
+    }
+
+    Vec2 sa{0.0, 0.0};
+    int ca = 0;
+    for (int i = 0; i < na; ++i) {
+        if (dot(va[i], out.normal) >= best_a - tol) {
+            sa += va[i];
+            ++ca;
+        }
+    }
+    Vec2 sb{0.0, 0.0};
+    int cb = 0;
+    for (int i = 0; i < nb; ++i) {
+        if (dot(vb[i], out.normal) <= best_b + tol) {
+            sb += vb[i];
+            ++cb;
+        }
+    }
+    if (ca == 0 || cb == 0) {
+        out.point = (pa + pb) * 0.5;
+    } else {
+        out.point = (sa * (1.0 / ca) + sb * (1.0 / cb)) * 0.5;
+    }
     return true;
 }
 
@@ -236,40 +299,96 @@ inline double friction_impulse(double need, double jn, double mu_s, double mu_k)
  * 冲量施加同时累加进 `contact_impulse`，供受力分析显示（平均力 = J / dt）。
  * 静态物体也累加 —— 但 forces_of 对静态体直接返回空，见 world.cpp。
  */
+/** 刚体上某点的速度：v + ω × r。二维里 ω × r = (-ω·r_y, ω·r_x)。 */
+inline Vec2 point_velocity(const Body& body, const Vec2& r) {
+    return body.velocity + Vec2{-body.angular_velocity * r.y, body.angular_velocity * r.x};
+}
+
+/**
+ * 在接触点施加冲量 J（b 受 +J，a 受 -J）。
+ *
+ * 关键在 `cross(r, J)` 这一项：冲量偏离质心就会产生角速度变化。
+ * 少了它，球永远只滑不滚、盒子永远只推不翻。
+ */
+inline void apply_contact_impulse(Body& a, Body& b, const Vec2& J, const Vec2& rA,
+                                  const Vec2& rB) {
+    a.velocity -= J * a.inv_mass();
+    a.angular_velocity -= a.inv_inertia() * cross(rA, J);
+    b.velocity += J * b.inv_mass();
+    b.angular_velocity += b.inv_inertia() * cross(rB, J);
+    a.contact_impulse -= J;
+    b.contact_impulse += J;
+}
+
+/**
+ * 求解一次接触。
+ *
+ * 三步：
+ *   ① **位置分离**（按逆质量加权）—— 保证下一帧不再重叠；
+ *      转动**不做**位置修正，否则物体会凭空转起来；
+ *   ② **法向冲量**：用接触点的相对速度，等效质量里含转动惯量；
+ *   ③ **切向摩擦冲量**：同样施加在接触点 → 产生力矩。
+ *
+ * 为什么必须用接触点速度而不是质心速度：滚动就是"底部点速度为零"。
+ * 只用质心速度的话，摩擦永远算不对，球只会滑不会滚。
+ *
+ * 等效质量的分母：
+ *   k = 1/mA + 1/mB + (rA×n)²/IA + (rB×n)²/IB
+ * 少了转动项，冲量就会偏大，滚动时明显过冲。
+ *
+ * 冲量同时累加进 `contact_impulse`，供受力分析显示（平均力 = J / dt）。
+ */
 inline void resolve_contact(Body& a, Body& b, const Contact& c) {
     const double wA = a.inv_mass();
     const double wB = b.inv_mass();
+    const double iA = a.inv_inertia();
+    const double iB = b.inv_inertia();
     const double wsum = wA + wB;
-    if (wsum <= 0.0) return;  // 两个都推不动
+    if (wsum <= 0.0 && iA + iB <= 0.0) return;  // 两个都推不动也转不动
 
     const Vec2 n = c.normal;
+    const Vec2 rA = c.point - a.position;
+    const Vec2 rB = c.point - b.position;
 
     // ① 位置分离
-    const double corr = c.penetration / wsum;
-    a.position -= n * (corr * wA);
-    b.position += n * (corr * wB);
+    if (wsum > 0.0) {
+        const double corr = c.penetration / wsum;
+        a.position -= n * (corr * wA);
+        b.position += n * (corr * wB);
+    }
 
-    // ② 速度求解
-    const Vec2 rv = b.velocity - a.velocity;
-    const double vn = dot(rv, n);
-    if (vn > 0.0) return;  // 已经在分离，不要额外加冲量（否则会"粘"住弹开）
+    // ② 法向冲量
+    double jn = 0.0;
+    {
+        const Vec2 rv = point_velocity(b, rB) - point_velocity(a, rA);
+        const double vn = dot(rv, n);
+        if (vn > 0.0) return;  // 已经在分离，不要额外加冲量（否则会"粘"住弹开）
 
-    // 恢复系数取两者较小值：一个不弹的球碰一个弹的球，整体不该更弹
-    const double e = std::fmin(a.material.restitution, b.material.restitution);
-    const double jn = -(1.0 + e) * vn / wsum;
+        const double rnA = cross(rA, n);
+        const double rnB = cross(rB, n);
+        const double kn = wsum + iA * rnA * rnA + iB * rnB * rnB;
+        if (kn <= 0.0) return;
 
-    a.velocity -= n * (jn * wA);
-    b.velocity += n * (jn * wB);
-    a.contact_impulse -= n * jn;
-    b.contact_impulse += n * jn;
+        // 恢复系数取两者较小值：一个不弹的球碰一个弹的球，整体不该更弹
+        const double e = std::fmin(a.material.restitution, b.material.restitution);
+        jn = -(1.0 + e) * vn / kn;
+        apply_contact_impulse(a, b, n * jn, rA, rB);
+    }
 
-    // 切向摩擦：静摩擦优先，超限才转动摩擦
-    Vec2 tangent = rv - n * vn;
-    const double tl = length(tangent);
+    // ③ 切向摩擦：静摩擦优先，超限才转动摩擦
+    //    重新取相对速度 —— 法向冲量刚改过它，用旧值会重复计入
+    const Vec2 rv = point_velocity(b, rB) - point_velocity(a, rA);
+    const Vec2 tangent_vec = rv - n * dot(rv, n);
+    const double tl = length(tangent_vec);
     if (tl <= 1e-9) return;
 
-    const Vec2 t = tangent / tl;
-    const double need = -dot(rv, t) / wsum;
+    const Vec2 t = tangent_vec / tl;
+    const double rtA = cross(rA, t);
+    const double rtB = cross(rB, t);
+    const double kt = wsum + iA * rtA * rtA + iB * rtB * rtB;
+    if (kt <= 0.0) return;
+
+    const double need = -dot(rv, t) / kt;
 
     // 接触面系数的合成规则：
     //   · 对手是**静态景物**（地面/斜面/墙）→ 直接用动态物体自己的系数。
@@ -294,11 +413,7 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c) {
     }
 
     const double jt = friction_impulse(need, jn, mu_s, mu_k);
-
-    a.velocity -= t * (jt * wA);
-    b.velocity += t * (jt * wB);
-    a.contact_impulse -= t * jt;
-    b.contact_impulse += t * jt;
+    apply_contact_impulse(a, b, t * jt, rA, rB);
 }
 
 }  // namespace mf

@@ -567,6 +567,20 @@ function drawBody(
     ctx.beginPath();
     ctx.arc(0, 0, r, 0, Math.PI * 2);
     ctx.fill();
+
+    // 画一条半径线。
+    // 不画的话圆转不转在屏幕上完全看不出——滚动是这次新加的行为，
+    // 没有这条线就只能靠数字确认，等于没做可视化。
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.lineTo(r * 0.82, 0);
+    ctx.strokeStyle = "rgba(255,255,255,0.75)";
+    ctx.lineWidth = Math.max(1.5, r * 0.09);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(0, 0, Math.max(1.5, r * 0.1), 0, Math.PI * 2);
+    ctx.fillStyle = "rgba(255,255,255,0.75)";
+    ctx.fill();
   }
 
   ctx.globalAlpha = 1;

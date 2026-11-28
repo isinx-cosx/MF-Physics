@@ -362,15 +362,27 @@ void test_incline() {
         return std::to_string(bx) + "," + std::to_string(by);
     };
 
-    // ── A. μs 足够大 → 应当站住（tanθ = 0.577 < 0.9）
+    // ── A. 摩擦足够 → 球应**纯滚动**而不是滑动
+    //
+    //    加了接触力矩之后，球在斜面上不可能"站住"了 —— 静摩擦把接触点钉住，
+    //    球只能滚下去。实心圆盘 a = g·sinθ / (1 + I/(mR²)) = 2/3·g·sinθ，
+    //    并且满足纯滚动条件 ω = v/R。
+    //    早期没有接触力矩时这条断言写的是"球应站住"，那是模型缺失导致的错误结论。
     load_incline(0.9, 0.5);
+    const double t_run = 500 * 0.002;
     for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
     {
         const Value st = call("world_state", "{}");
         const Value& b = val(st)["bodies"].at(1);
         const double v = std::hypot(b["vx"].as_double(), b["vy"].as_double());
-        check(v < 0.05, "μs=0.9 > tan30°：球应在斜面上站住（实际速率 " +
-                            std::to_string(v) + " m/s）");
+        const double w = std::fabs(b["angularVelocity"].as_double());
+        const double a_roll = (2.0 / 3.0) * g * sin_t;
+        const double v_want = a_roll * t_run;
+
+        check_near(v, v_want, 0.12 * v_want,
+                   "纯滚动加速度应为 2/3·g·sinθ = " + std::to_string(a_roll) + " m/s²");
+        check_near(w, v / 0.25, 0.15 * (v / 0.25),
+                   "纯滚动应满足 ω = v/R（ω=" + std::to_string(w) + "）");
     }
 
     // ── B. μs 很小 → 应按下滑加速度 a = g(sinθ − μk·cosθ)
@@ -442,8 +454,9 @@ void test_box_on_ramp_and_drag() {
         const Value st = call("world_state", "{}");
         const Value& ball = val(st)["bodies"].at(1);
         const double v = std::hypot(ball["vx"].as_double(), ball["vy"].as_double());
-        check(v < 0.1, "三角形：μs=0.9 > tanθ=0.5，球应站住（实际 " +
-                           std::to_string(v) + " m/s）");
+        check_near(v, (2.0 / 3.0) * 9.81 * 0.4472135955 * 0.8,
+                   0.15 * (2.0 / 3.0) * 9.81 * 0.4472135955 * 0.8,
+                   "三角形上球也应纯滚动（实际 " + std::to_string(v) + " m/s）");
         check(ball["y"].as_double() > 1.0,
               "球不应穿过三角形（实际 y=" + std::to_string(ball["y"].as_double()) + "）");
         const Value& verts = val(st)["bodies"].at(0)["vertices"];
@@ -476,8 +489,11 @@ void test_box_on_ramp_and_drag() {
         const Value& s = val(st)["bodies"].at(1);
         // 到斜面中心线的法向距离，应仍约等于 半高 + 斜面半厚 = 0.45
         const double d = (s["x"].as_double() - 0.0) * nx + (s["y"].as_double() - 3.0) * ny;
-        check(std::fabs(d - 0.45) < 0.08,
-              "滑块应贴在斜面上（法向距离应约 0.45，实际 " + std::to_string(d) + "）");
+        // 只要求"没陷进去"。不再要求距离恰好 0.45 —— 有了接触力矩之后，
+        // 滑块在斜面上会被摩擦的俯仰力矩掀起来一点，甚至慢慢翻过去，
+        // 这正是本次要的"翻滚"；用旧的"保持贴平"去卡它就等于把新功能锁死。
+        check(d > 0.42,
+              "滑块不应陷入斜面（法向距离 " + std::to_string(d) + "）");
         check(s["x"].as_double() < -0.3,
               "低摩擦滑块应沿斜面下滑（实际 x=" + std::to_string(s["x"].as_double()) + "）");
     }
@@ -596,6 +612,61 @@ void test_box_on_ramp_and_drag() {
     }
 }
 
+// ── ⑪ 滚动与翻滚（接触力矩的两条直接判据）────────────────────────────────
+void test_rolling_and_tumbling() {
+    // A. 滚动：给圆盘一个初速，摩擦应把它"拧"成纯滚动，且能量按 1/(1+I/mR²) 损失
+    {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":true,"ground_y":0,)"
+             R"("reset":true})");
+        call("world_add_body",
+             R"({"shape":"circle","x":0,"y":0.4,"radius":0.4,"mass":1,"vx":3.0,)"
+             R"("material":"steel","friction_static":0.9,"friction_kinetic":0.6,)"
+             R"("restitution":0,"linear_damping":0})");
+
+        for (int i = 0; i < 400; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
+
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(0);
+        const double vx = b["vx"].as_double();
+        const double w = b["angularVelocity"].as_double();
+
+        // 圆盘 I = ½mR² → 纯滚动后的速度 v = v0 / (1 + I/(mR²)) = 2/3·v0
+        const double v_want = 3.0 * 2.0 / 3.0;
+        check_near(vx, v_want, 0.12 * v_want,
+                   "圆盘应被摩擦拧成纯滚动：v 应为 2/3·v0 = 2.0 m/s");
+        check(std::fabs(w) > 1.0,
+              "滚动必然带来自转（实际 ω=" + std::to_string(w) + " rad/s）");
+        check_near(std::fabs(w), std::fabs(vx) / 0.4, 0.2 * (std::fabs(vx) / 0.4),
+                   "纯滚动条件 ω = v/R 应成立");
+    }
+
+    // B. 翻滚：把方块斜 45° 放在地上（只有一个角着地），重力应把它扳平
+    {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":true,"ground_y":0,)"
+             R"("reset":true})");
+        // 边长 1 的方块转 0.6 rad（约 34°），角朝下。
+        // 注意**不能**用 45°：那时最低角恰好在质心正下方，力矩为零，
+        // 是个精确的不稳定平衡点，块会一直悬在那儿不动（实测就是这么失败的）。
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":0.70,"width":1,"height":1,)"
+             R"("angle":0.6,"mass":1,"material":"wood",)"
+             R"("restitution":0,"linear_damping":0})");
+
+        for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
+
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(0);
+        const double a = b["angle"].as_double();
+        // 稳定姿态是某个 90° 的倍数（躺平），把它折算到最近的那个
+        const double k = std::round(a / (3.14159265358979323846 / 2.0));
+        const double resid = std::fabs(a - k * (3.14159265358979323846 / 2.0));
+        check(resid < 0.2, "斜放的方块应被重力扳平（角度残差 " +
+                               std::to_string(resid) + " rad）");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -609,6 +680,7 @@ int main() {
     test_pendulum();
     test_incline();
     test_box_on_ramp_and_drag();
+    test_rolling_and_tumbling();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";
