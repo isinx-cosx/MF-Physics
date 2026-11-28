@@ -715,6 +715,55 @@ void test_stacking_and_rolling_resistance() {
     }
 }
 
+// ── ⑬ 方块压在三角形斜边上：必须是"边贴边"，不能退化成顶点接触 ────────────
+//
+// 判据：让方块的底面与斜边平行放好，它应当**保持这个姿态**。
+// 如果接触流形退化成单点（顶点接触），力矩会让它绕着那个角翻下去。
+void test_box_on_triangle_face() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+    // 三角形：顶点 (3,0) (0,0) ... 实际是 6×3 的直角三角形，中心 (0,1.5)
+    // 斜边从 (3,0) 到 (-3,3)，斜率 -0.5，倾角 -26.565°
+    call("world_add_body",
+         R"({"shape":"triangle","x":0,"y":1.5,"width":6,"height":3,)"
+         R"("static":true,"material":"stone"})");
+
+    // 斜边法线（朝上）= (0.4472, 0.8944)；方块半高 0.25
+    const double nx = 0.4472135955;
+    const double ny = 0.8944271910;
+    const double bx = nx * 0.25;
+    const double by = 1.5 + ny * 0.25;
+
+    char buf[384];
+    std::snprintf(buf, sizeof(buf),
+                  R"({"shape":"box","x":%.6f,"y":%.6f,"width":1.0,"height":0.5,)"
+                  R"("angle":-0.463647609,"mass":1,"material":"wood",)"
+                  R"("friction_static":0.9,"friction_kinetic":0.6,)"
+                  R"("restitution":0,"linear_damping":0})",
+                  bx, by);
+    call("world_add_body", buf);
+
+    for (int i = 0; i < 600; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+
+    const Value st = call("world_state", "{}");
+    const Value& box = val(st)["bodies"].at(1);
+    const double a = box["angle"].as_double();
+
+    // 与斜边平行的姿态就是 -0.4636 rad（mod π）
+    const double k = std::round((a + 0.463647609) / 3.14159265358979323846);
+    const double resid = std::fabs(a + 0.463647609 - k * 3.14159265358979323846);
+
+    check(resid < 0.12, "方块应沿斜边贴平，不应绕顶点翻转（姿态残差 " +
+                            std::to_string(resid) + " rad，实际角 " +
+                            std::to_string(a) + "）");
+
+    // 也不能陷进三角形。
+    // 注意：三角形的参考点 (0,1.5) 正好落在斜边上，所以方块贴平时的
+    // 法向距离就是它的半高 0.25，不是 0.25 + 三角形半厚。
+    const double dist = (box["x"].as_double() - 0.0) * nx + (box["y"].as_double() - 1.5) * ny;
+    check(dist > 0.20, "方块不应陷进三角形（法向距离 " + std::to_string(dist) + "）");
+}
+
 }  // namespace
 
 int main() {
@@ -730,6 +779,7 @@ int main() {
     test_box_on_ramp_and_drag();
     test_rolling_and_tumbling();
     test_stacking_and_rolling_resistance();
+    test_box_on_triangle_face();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

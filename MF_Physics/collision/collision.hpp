@@ -180,6 +180,30 @@ inline bool circle_polygon(const Body& circle, const Body& poly, Contact& out) {
  *
  * @param out.normal 约定为**从 A 指向 B**
  */
+/**
+ * 用半平面 dot(p, n) <= c 裁剪一条线段（最多 2 个点，原地更新）。
+ * 返回裁剪后剩下的点数。
+ */
+inline int clip_segment(Vec2 pts[2], int n, const Vec2& nrm, double c) {
+    Vec2 out[2];
+    int k = 0;
+
+    for (int i = 0; i < n; ++i) {
+        if (dot(pts[i], nrm) - c <= 0.0) out[k++] = pts[i];
+    }
+    for (int i = 0; i < n; ++i) {
+        const int j = (i + 1) % n;
+        const double d0 = dot(pts[i], nrm) - c;
+        const double d1 = dot(pts[j], nrm) - c;
+        if ((d0 > 0.0) != (d1 > 0.0) && k < 2) {
+            const double t = d0 / (d0 - d1);
+            out[k++] = pts[i] + (pts[j] - pts[i]) * t;
+        }
+    }
+    for (int i = 0; i < k; ++i) pts[i] = out[i];
+    return k;
+}
+
 inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
     if (!is_polygon(a) || !is_polygon(b)) return false;
 
@@ -196,6 +220,7 @@ inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
 
     double best_overlap = 1e300;
     Vec2 best_axis{0.0, 1.0};
+    bool best_from_a = true;  // 最小重叠轴属于谁 —— 决定谁是"参考边"
 
     for (int k = 0; k < total; ++k) {
         const Vec2 ax = axes[k];
@@ -216,6 +241,7 @@ inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
         if (overlap < best_overlap) {
             best_overlap = overlap;
             best_axis = ax;
+            best_from_a = (k < naxes);
         }
     }
 
@@ -224,72 +250,89 @@ inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
     out.normal = dot(d, best_axis) >= 0.0 ? best_axis : best_axis * -1.0;
     out.penetration = best_overlap;
 
-    // 接触点：两侧"共面深度顶点"的质心。
+    // ── 接触流形：参考边 + 入射边裁剪 ────────────────────────────────
     //
-    // 为什么不是单纯取最深的那一个顶点：贴面接触（平板躺在斜面上）有两个角
-    // 同时接触，只取一个角会把摩擦冲量施加在偏心位置上，产生**假力矩** ——
-    // 实测表现为滑块在斜面上越滑越快（能量凭空增加），甚至被甩离斜面。
-    // 取同一面上所有深度顶点的质心后，贴面接触的作用点回到面心，力矩自然抵消；
-    // 而真正"角先着地"的情况只有一个顶点满足条件，力矩依然存在，照样会翻。
-    // ── 生成 1–2 个接触点（沿切向的接触区间两端）────────────────────────
+    // 早先是把两个多边形**整体**投影到切向、取重叠区间的两端，
+    // 两个接触点共用同一个法向坐标。方块压在斜面上时这就错了：
+    // 方块底边两端的真实深度并不相同，强制放到同一法向平面上，
+    // 其中一个点会悬在方块外面，真正起作用的只剩最深的那一个顶点 ——
+    // 现象就是"方块用角顶着斜面"，而不是边贴在斜面上。
     //
-    // 只给一个点的话，贴面接触（平板压平板）的全部冲量都落在一点，
-    // 摩擦产生的力矩没有对应的法向反力矩去平衡 —— 实测表现就是
-    // 堆叠会慢慢歪、最后倒掉。取两物体在**切向**投影区间的重叠段，
-    // 两端各放一个接触点，法向位置取两个接触面的中点，
-    // 这就是一个最小可用的接触流形（manifold）。
-    //
-    // 角先着地时切向重叠段很短 → 自动退化成单点，该翻照样翻。
-    Vec2 pa = va[0];
-    Vec2 pb = vb[0];
-    double best_a = dot(va[0], out.normal);
-    double best_b = dot(vb[0], out.normal);
-    for (int i = 1; i < na; ++i) {
-        const double p = dot(va[i], out.normal);
-        if (p > best_a) {
-            best_a = p;
-            pa = va[i];
+    // 标准做法（Box2D-lite）：选一条**参考边**，把对面那条最反向的
+    // **入射边**按参考边的两个侧平面裁剪，再对每个裁剪点单独算分离量。
+    // 这样两个点各自落在真实接触位置上，深度也各自正确。
+    const Body& ref = best_from_a ? a : b;
+    const Body& inc = best_from_a ? b : a;
+    const Vec2 ref_n = best_from_a ? out.normal : out.normal * -1.0;  // 参考体→对方
+
+    Vec2 rverts[kMaxPolyVerts];
+    const int nrv = shape_vertices(ref, rverts);
+    int ri = 0;
+    double best_r = -2.0;
+    for (int i = 0; i < nrv; ++i) {
+        const Vec2 e = rverts[(i + 1) % nrv] - rverts[i];
+        const double dd = dot(normalized(Vec2{e.y, -e.x}), ref_n);
+        if (dd > best_r) {
+            best_r = dd;
+            ri = i;
         }
     }
-    for (int i = 1; i < nb; ++i) {
-        const double p = dot(vb[i], out.normal);
-        if (p < best_b) {
-            best_b = p;
-            pb = vb[i];
+    const Vec2 r1 = rverts[ri];
+    const Vec2 r2 = rverts[(ri + 1) % nrv];
+
+    Vec2 iverts[kMaxPolyVerts];
+    const int niv = shape_vertices(inc, iverts);
+    int ii = 0;
+    double best_i = 2.0;
+    for (int i = 0; i < niv; ++i) {
+        const Vec2 e = iverts[(i + 1) % niv] - iverts[i];
+        const double dd = dot(normalized(Vec2{e.y, -e.x}), ref_n);
+        if (dd < best_i) {
+            best_i = dd;
+            ii = i;
         }
     }
-    (void)pa;
-    (void)pb;
 
-    const Vec2 t_axis{-out.normal.y, out.normal.x};
+    Vec2 clip[2] = {iverts[ii], iverts[(ii + 1) % niv]};
+    int nclip = 2;
 
-    double a_lo = 1e300, a_hi = -1e300;
-    for (int i = 0; i < na; ++i) {
-        const double p = dot(va[i], t_axis);
-        a_lo = std::fmin(a_lo, p);
-        a_hi = std::fmax(a_hi, p);
-    }
-    double b_lo = 1e300, b_hi = -1e300;
-    for (int i = 0; i < nb; ++i) {
-        const double p = dot(vb[i], t_axis);
-        b_lo = std::fmin(b_lo, p);
-        b_hi = std::fmax(b_hi, p);
-    }
+    // 把入射边裁到参考边的跨度以内
+    const Vec2 t_axis = normalized(r2 - r1);
+    nclip = clip_segment(clip, nclip, t_axis * -1.0, -dot(r1, t_axis));
+    if (nclip > 0) nclip = clip_segment(clip, nclip, t_axis, dot(r2, t_axis));
 
-    const double lo = std::fmax(a_lo, b_lo);
-    const double hi = std::fmin(a_hi, b_hi);
-    const double n_coord = 0.5 * (best_a + best_b);  // 两个接触面的中点
-
-    if (hi - lo > 1e-3) {
-        out.count = 2;
-        out.point = t_axis * lo + out.normal * n_coord;
-        out.point2 = t_axis * hi + out.normal * n_coord;
-    } else {
+    if (nclip == 0) {
+        // 数值退化（正好相切）：退回到参考边中点
         out.count = 1;
-        const double mid = 0.5 * (lo + hi);
-        out.point = t_axis * mid + out.normal * n_coord;
+        out.point = (r1 + r2) * 0.5;
         out.point2 = out.point;
+        return true;
     }
+
+    // 逐点算法向分离量：只保留真正穿透的点
+    Vec2 kept[2];
+    int count = 0;
+    for (int i = 0; i < nclip; ++i) {
+        if (dot(clip[i] - r1, ref_n) <= 0.0) kept[count++] = clip[i];
+    }
+    if (count == 0) {
+        // SAT 已判定重叠，这里理论不该为空；兜底取最深的那个点
+        double deepest = 1e300;
+        Vec2 bp = clip[0];
+        for (int i = 0; i < nclip; ++i) {
+            const double sep = dot(clip[i] - r1, ref_n);
+            if (sep < deepest) {
+                deepest = sep;
+                bp = clip[i];
+            }
+        }
+        kept[0] = bp;
+        count = 1;
+    }
+
+    out.count = count;
+    out.point = kept[0];
+    out.point2 = (count > 1) ? kept[1] : kept[0];
     return true;
 }
 
