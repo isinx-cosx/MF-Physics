@@ -48,6 +48,71 @@ inline bool circle_circle(const Body& a, const Body& b, Contact& out) {
 }
 
 /**
+ * 圆-旋转盒（OBB）窄相位。这是「斜块」能被球压住/滑下的前提。
+ *
+ * 做法：把圆心变换到盒的**局部坐标系**，那里盒是轴对齐的，
+ * 于是"最近点"只是一次 clamp；再把法线转回世界坐标。
+ * 比直接在世界坐标里算两条边的最短距离简单得多，也不会漏掉角上的情况。
+ *
+ * @param out.normal 约定为**从 A（圆）指向 B（盒）**，与 circle_circle 一致
+ */
+inline bool circle_obb(const Body& circle, const Body& box, Contact& out) {
+    if (circle.shape.kind != ShapeKind::Circle || box.shape.kind != ShapeKind::Box) {
+        return false;
+    }
+
+    const double hw = box.shape.half_w;
+    const double hh = box.shape.half_h;
+    const double r = circle.shape.radius;
+    if (!(hw > 0.0) || !(hh > 0.0)) return false;
+
+    // 世界 → 盒的局部（盒逆时针转 angle，故反向旋转 -angle）
+    const Vec2 rel = circle.position - box.position;
+    const Vec2 local = rotate(rel, -box.angle);
+
+    const Vec2 closest{clamp(local.x, -hw, hw), clamp(local.y, -hh, hh)};
+    const Vec2 delta = local - closest;  // 由盒表面指向圆心（局部）
+    const double dist_sq = length_sq(delta);
+
+    if (dist_sq > r * r) return false;
+
+    Vec2 n_local;
+    double penetration;
+    if (dist_sq > 1e-18) {
+        const double dist = std::sqrt(dist_sq);
+        n_local = delta / dist;
+        penetration = r - dist;
+    } else {
+        // 圆心已在盒内（快速穿透或一开始就叠在一起）：
+        // 沿**穿透最浅**的那条轴推出去，否则会把人往盒子里推得更深。
+        const double dx = hw - std::fabs(local.x);
+        const double dy = hh - std::fabs(local.y);
+        if (dx < dy) {
+            n_local = Vec2{local.x >= 0.0 ? 1.0 : -1.0, 0.0};
+            penetration = r + dx;
+        } else {
+            n_local = Vec2{0.0, local.y >= 0.0 ? 1.0 : -1.0};
+            penetration = r + dy;
+        }
+    }
+
+    const Vec2 n_world = rotate(n_local, box.angle);  // 盒 → 圆
+    out.normal = n_world * -1.0;                      // 翻成 A(圆) → B(盒)
+    out.penetration = penetration;
+    return true;
+}
+
+/** 摩擦冲量求解：静摩擦先试"完全粘住"，超出 μs·Jn 才降级为动摩擦 μk。 */
+inline double friction_impulse(double need, double jn, double mu_s, double mu_k) {
+    if (jn <= 0.0) return 0.0;
+    const double max_static = mu_s * jn;
+    // 需要的冲量小于静摩擦上限 → 粘住，一点相对滑动都不留
+    if (std::fabs(need) <= max_static) return need;
+    // 否则按动摩擦因数给，方向与滑动相反
+    return (need > 0.0 ? 1.0 : -1.0) * mu_k * jn;
+}
+
+/**
  * 求解一次接触。
  *
  * 两步：
@@ -55,13 +120,17 @@ inline bool circle_circle(const Body& a, const Body& b, Contact& out) {
  *      用位置修正而不是纯冲量，是因为纯冲量在静止堆叠时会持续下沉；
  *   ② **法向冲量 + 切向摩擦冲量** —— 改变速度，恢复系数决定弹起多少。
  *
+ * 摩擦分静/动两段（见 friction_impulse）：μs 决定"能不能粘住"，
+ * μk 决定"滑动时受多大阻力"。这是课本模型，不能用单一 μ 糊过去 ——
+ * 否则斜面上的物体要么永远不动，要么一放就滑，没有"临界角"这回事。
+ *
  * 冲量施加同时累加进 `contact_impulse`，供受力分析显示（平均力 = J / dt）。
  */
-inline void resolve_contact(Body& a, Body& b, const Contact& c, double friction) {
+inline void resolve_contact(Body& a, Body& b, const Contact& c) {
     const double wA = a.inv_mass();
     const double wB = b.inv_mass();
     const double wsum = wA + wB;
-    if (wsum <= 0.0) return;  // 两个都推不动，交给位置约束（本例没有）
+    if (wsum <= 0.0) return;  // 两个都推不动
 
     const Vec2 n = c.normal;
 
@@ -84,15 +153,39 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c, double friction)
     a.contact_impulse -= n * jn;
     b.contact_impulse += n * jn;
 
-    // 切向摩擦：库仑限幅 |jt| <= μ·jn
+    // 切向摩擦：静摩擦优先，超限才转动摩擦
     Vec2 tangent = rv - n * vn;
     const double tl = length(tangent);
-    if (tl <= 1e-9 || friction <= 0.0) return;
+    if (tl <= 1e-9) return;
 
     const Vec2 t = tangent / tl;
-    double jt = -dot(rv, t) / wsum;
-    const double max_jt = friction * jn;
-    jt = clamp(jt, -max_jt, max_jt);
+    const double need = -dot(rv, t) / wsum;
+
+    // 接触面系数的合成规则：
+    //   · 对手是**静态景物**（地面/斜块/墙）→ 直接用动态物体自己的系数。
+    //     理由：景物没有"材质"可言，用户给物体设的 μ 就该是它实际受到的 μ。
+    //     早期一律取几何平均，于是 μk=0.10 的球撞上 μk=0.30 的木斜块
+    //     实际得到 0.173，加速度对不上课本公式，且用户无从知道为什么。
+    //   · 两个**动态**物体相碰 → 几何平均：冰面碰橡胶，
+    //     接触面既不是纯冰也不是纯橡胶。
+    const bool a_static = wA <= 0.0;
+    const bool b_static = wB <= 0.0;
+    double mu_s;
+    double mu_k;
+    if (b_static && !a_static) {
+        mu_s = a.material.friction_static;
+        mu_k = a.material.friction_kinetic;
+    } else if (a_static && !b_static) {
+        mu_s = b.material.friction_static;
+        mu_k = b.material.friction_kinetic;
+    } else {
+        mu_s =
+            std::sqrt(std::fmax(0.0, a.material.friction_static * b.material.friction_static));
+        mu_k =
+            std::sqrt(std::fmax(0.0, a.material.friction_kinetic * b.material.friction_kinetic));
+    }
+
+    const double jt = friction_impulse(need, jn, mu_s, mu_k);
 
     a.velocity -= t * (jt * wA);
     b.velocity += t * (jt * wB);

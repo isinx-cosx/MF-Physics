@@ -91,6 +91,11 @@ Value body_value(const Body& b, const World& w) {
     o.set("angularVelocity", Value(b.angular_velocity));
     o.set("mass", Value(b.mass));
     o.set("speed", Value(b.speed()));
+    // 材质三件套：界面上要能看见"这个物体的 μs / μk / e 到底是多少"，
+    // 否则调参时只能靠猜默认材质是什么值。
+    o.set("restitution", Value(b.material.restitution));
+    o.set("frictionStatic", Value(b.material.friction_static));
+    o.set("frictionKinetic", Value(b.material.friction_kinetic));
     o.set("kind", Value(b.kind == BodyKind::Static     ? "static"
                         : b.kind == BodyKind::Kinematic ? "kinematic"
                                                         : "dynamic"));
@@ -115,8 +120,7 @@ Value world_header(const World& w) {
     Value g = Value::make_object();
     g.set("enabled", Value(w.ground.enabled));
     g.set("y", Value(w.ground.y));
-    g.set("friction", Value(w.ground.friction));
-    g.set("restitution", Value(w.ground.restitution));
+    // 摩擦/恢复系数**不在**地面上：它们是物体的材质属性（见 forces.hpp 的说明）
     o.set("ground", std::move(g));
 
     o.set("bodyCount", Value(static_cast<long long>(w.body_count())));
@@ -142,12 +146,11 @@ void register_all() {
                 if (args.is_object() && args.has("ground_y")) {
                     w.ground.y = get_double(args, "ground_y");
                 }
-                if (args.is_object() && args.has("ground_friction")) {
-                    w.ground.friction = get_double(args, "ground_friction");
-                }
-                if (args.is_object() && args.has("ground_restitution")) {
-                    w.ground.restitution = get_double(args, "ground_restitution");
-                }
+                // ⚠ 这里**不再**接受 ground_friction / ground_restitution。
+                //   摩擦与恢复系数是物体的材质属性（不同材质的球应弹得不一样），
+                //   放在地面上会让"多球弹跳对照"根本失效。
+                //   旧调用方仍传这两个键时会被忽略 —— 不报错是因为它们无害，
+                //   但设置它们不会有任何效果，故在文档里明确写出。
                 w.ground.enabled = get_bool_opt(args, "ground_enabled", w.ground.enabled);
 
                 if (args.is_object() && args.has("integrator")) {
@@ -167,7 +170,6 @@ void register_all() {
                 return out;
             },
             "{gravity_x?: number, gravity_y?: number, ground_y?: number, "
-            "ground_friction?: number, ground_restitution?: number, "
             "ground_enabled?: bool, integrator?: string, reset?: bool}"));
 
     // ── world_reset ────────────────────────────────────────────────────────
@@ -256,6 +258,18 @@ void register_all() {
                     b.material.friction_static = f;
                     b.material.friction_kinetic = f;
                 }
+                // 静/动摩擦因数分开给。「斜面能不能站住」只由 μs 决定，
+                // 「滑动时受多大阻力」只由 μk 决定 —— 合成一个数就做不出临界角。
+                if (args.is_object() && args.has("friction_static")) {
+                    const double f = get_double(args, "friction_static");
+                    if (f < 0.0) throw arg_error("friction_static 不能为负");
+                    b.material.friction_static = f;
+                }
+                if (args.is_object() && args.has("friction_kinetic")) {
+                    const double f = get_double(args, "friction_kinetic");
+                    if (f < 0.0) throw arg_error("friction_kinetic 不能为负");
+                    b.material.friction_kinetic = f;
+                }
 
                 // 质量：未指定时按「密度 × 面积 × 厚度 1 m」估算，
                 // 这样不同材质的同类物体惯量关系才说得通。
@@ -282,8 +296,9 @@ void register_all() {
             },
             "{shape: \"circle\"|\"box\", x: number, y: number, radius?: number, "
             "width?: number, height?: number, mass?: number, vx?: number, vy?: number, "
-            "angle?: number, material?: string, static?: bool, "
-            "restitution?: number, linear_damping?: number, friction?: number}"));
+            "angle?: number, material?: string, static?: bool, restitution?: number, "
+            "linear_damping?: number, friction?: number, friction_static?: number, "
+            "friction_kinetic?: number}"));
 
     // ── world_remove_body ──────────────────────────────────────────────────
     mf::registry::register_function(

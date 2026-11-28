@@ -5,9 +5,7 @@
 //   2. 每个子步：清外力 → 累加弹簧力 → 积分 → 地面约束 → 距离约束投影；
 //   3. 子步全部结束后：**圆-圆碰撞**一次。
 //
-// 为什么碰撞放在子步之外：它是 O(n²)。放进 4 个子步里就是 4 倍开销，
-// 而穿透深度由位置修正处理，一次已经够。约束则相反 —— 它必须在每个子步内
-// 投影，否则摆会在一帧里被重力拉出可见的伸长再被拉回，看起来像橡皮筋。
+// 为什么碰撞也进子步：见 step() 里的注释。这一条是从"斜面摩擦失效"实测出来的。
 //
 // 为什么约束用投影而不是力：单摆的绳是**不可伸长**的运动学约束。
 // 用一根很硬的弹簧近似得到的是"会伸缩的摆"，周期是错的（弹簧振子 ≠ 单摆）。
@@ -108,10 +106,18 @@ void World::step(double dt, int substeps) {
         b.clear_impulses();
     }
 
-    for (int i = 0; i < n; ++i) integrate_one(h);
-
-    // 子步结束后统一处理碰撞（见文件头）
-    resolve_collisions();
+    for (int i = 0; i < n; ++i) {
+        integrate_one(h);
+        // 碰撞**在每个子步内**求解。
+        //
+        // 曾经放在子步之外（每步一次）以求省 O(n²) 的开销，实测代价是：
+        // dt=0.016 时球在"穿透 → 被推出 → 分离"之间跳，
+        // 而 resolve_contact 在分离步会提前返回（vn > 0），于是那一步没有摩擦。
+        // 结果 μs=0.9 的球在 30° 斜面上照样滑下去，且不同 μk 的球加速完全一样。
+        // 现在每子步都解，接触状态连续，摩擦才真正起作用；
+        // O(n²) × substeps 对教学规模（<100 刚体）完全可接受。
+        resolve_collisions();
+    }
 
     time_ += dt;
     ++step_index_;
@@ -202,13 +208,17 @@ void World::resolve_collisions() {
             if (distance_sq(A.position, B.position) > rr * rr) continue;
 
             Contact c;
-            if (!circle_circle(A, B, c)) continue;
-
-            // 摩擦取两材料的几何平均：一个冰面一个橡胶，
-            // 接触面既不是纯冰也不是纯橡胶。
-            const double mu = std::sqrt(
-                std::fmax(0.0, A.material.friction_kinetic * B.material.friction_kinetic));
-            resolve_contact(A, B, c, mu);
+            // 圆-圆，以及**圆-旋转盒**（球压在斜块上就是这条）。
+            // 盒-盒不做：需要 SAT + 多接触点，见 findings.md ADR-17。
+            if (circle_circle(A, B, c)) {
+                resolve_contact(A, B, c);
+            } else if (circle_obb(A, B, c)) {
+                resolve_contact(A, B, c);
+            } else if (circle_obb(B, A, c)) {
+                // 反过来：B 是圆、A 是盒。circle_obb 的法线约定是"圆→盒"，
+                // 这里两个实参换了位置，解算时也要换回来。
+                resolve_contact(B, A, c);
+            }
         }
     }
 }
@@ -301,18 +311,22 @@ void World::resolve_ground(Body& b) const {
     if (b.velocity.y < 0.0) {
         const double vy_in = b.velocity.y;
 
-        // 法向冲量：Jn = (1 + e)·m·|v_in|
-        const double jn = (1.0 + ground.restitution) * b.mass * (-vy_in);
-        b.velocity.y = -vy_in * ground.restitution;
+        // 恢复系数与摩擦系数都取**物体自己的**材质 ——
+        // 早期版本读的是 ground.restitution / ground.friction，
+        // 结果所有物体无论材质都弹一样高、滑一样远，
+        // 「多球弹跳对照」这个场景其实是失效的。
+        const double e = clamp(b.material.restitution, 0.0, 1.0);
 
-        // 切向（库仑摩擦）：想要停住滑动的冲量，被 μ·Jn 限幅 ——
-        // 于是静摩擦能"粘住"，而动摩擦按比例削弱，符合课本模型。
-        if (ground.friction > 0.0) {
-            const double max_jt = ground.friction * jn;
-            const double need = -b.velocity.x * b.mass;
-            const double jt = clamp(need, -max_jt, max_jt);
-            b.velocity.x += jt / b.mass;
-        }
+        // 法向冲量：Jn = (1 + e)·m·|v_in|
+        const double jn = (1.0 + e) * b.mass * (-vy_in);
+        b.velocity.y = -vy_in * e;
+
+        // 切向（库仑摩擦）：静摩擦先试"完全粘住"，超出 μs·Jn 才降到 μk。
+        // 这正是"临界角"存在的原因 —— 单一系数只会得到"要么不动要么一放就滑"。
+        const double need = -b.velocity.x * b.mass;
+        const double jt = friction_impulse(need, jn, b.material.friction_static,
+                                          b.material.friction_kinetic);
+        b.velocity.x += jt / b.mass;
     }
 
     // 静止阈值：不做的话重力每步把物体压进地面一点、法向冲量又弹起一点，
@@ -400,11 +414,13 @@ ForceReport World::forces_of(int id) const {
         }
     }
 
-    // ④ 碰撞是冲量，按「平均力 = 冲量 / dt」折算 —— 这是严格的时间平均。
+    // ④ 碰撞/斜面接触是冲量，按「平均力 = 冲量 / dt」折算 —— 这是严格的时间平均。
+    //    法向与摩擦都累加在同一个向量里，所以这里显示的是**接触合力 R**
+    //    （斜面上就是 N 与 f 的合成），不是单独的 N。
     const double dt = last_dt_;
     if (dt > 1e-12 && length_sq(b->contact_impulse) > 1e-18) {
         const Vec2 f = b->contact_impulse * (1.0 / dt);
-        r.items.push_back({"contact", "碰撞接触力（冲量平均）", f});
+        r.items.push_back({"contact", "接触力 R（法向+摩擦合力）", f});
         r.net += f;
     }
 

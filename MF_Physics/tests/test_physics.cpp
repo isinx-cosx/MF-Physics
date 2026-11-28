@@ -12,6 +12,7 @@
 #include "json.hpp"
 
 #include <cmath>
+#include <cstdio>
 #include <iostream>
 #include <string>
 #include <vector>
@@ -322,6 +323,96 @@ void test_pendulum() {
               std::to_string(pred_err) + "，量级 " + std::to_string(scale) + "）");
 }
 
+// ── ⑨ 斜面：静摩擦能否站住（临界角）+ 动摩擦下的加速度 ───────────────────
+//
+// 这是「斜块 + 摩擦」的核心判据，也是**唯一**能证明 μs 与 μk 真的是两个
+// 独立参数的地方：把两者合成一个数，就做不出"θ 小于临界角时静止、
+// 大于时按 a = g(sinθ − μk·cosθ) 下滑"。
+void test_incline() {
+    const double th = 30.0 * 3.14159265358979323846 / 180.0;
+    const double sin_t = std::sin(th);
+    const double cos_t = std::cos(th);
+    const double g = 9.81;
+
+    // 斜块：静态 12×0.4 的盒，转 30°，中心 (0,3)
+    // 斜面朝上的法线 = (-sinθ, cosθ)，面上一点 = 中心 + 法线·半高
+    auto load_incline = [&](double mu_s, double mu_k) -> std::string {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":3,"width":12,"height":0.4,)"
+             R"("angle":0.5235987756,"static":true,"material":"wood"})");
+
+        // 正好贴在斜面上：球心 = 面点 + 法线·半径
+        const double nx = -sin_t;
+        const double ny = cos_t;
+        const double px = 0.0 + nx * 0.2;
+        const double py = 3.0 + ny * 0.2;
+        const double r = 0.25;
+        const double bx = px + nx * r;
+        const double by = py + ny * r;
+
+        char buf[512];
+        std::snprintf(buf, sizeof(buf),
+                      R"({"shape":"circle","x":%.6f,"y":%.6f,"radius":0.25,"mass":1,)"
+                      R"("material":"ice","friction_static":%.4f,"friction_kinetic":%.4f,)"
+                      R"("restitution":0,"linear_damping":0})",
+                      bx, by, mu_s, mu_k);
+        call("world_add_body", buf);
+        return std::to_string(bx) + "," + std::to_string(by);
+    };
+
+    // ── A. μs 足够大 → 应当站住（tanθ = 0.577 < 0.9）
+    load_incline(0.9, 0.5);
+    for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+    {
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(1);
+        const double v = std::hypot(b["vx"].as_double(), b["vy"].as_double());
+        check(v < 0.05, "μs=0.9 > tan30°：球应在斜面上站住（实际速率 " +
+                            std::to_string(v) + " m/s）");
+    }
+
+    // ── B. μs 很小 → 应按下滑加速度 a = g(sinθ − μk·cosθ)
+    const double mu_k = 0.10;
+    load_incline(0.10, mu_k);
+    // 先跑 0.2 s 让它进入稳定接触，再取两个时刻的速度差算加速度
+    for (int i = 0; i < 100; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+
+    const Value s0 = call("world_state", "{}");
+    const Value& b0 = val(s0)["bodies"].at(1);
+    const double ux = std::cos(th);
+    const double uy = std::sin(th);
+    // 下坡方向 = -u
+    const double v0 = -(b0["vx"].as_double() * ux + b0["vy"].as_double() * uy);
+
+    const double span = 0.4;
+    const int steps = static_cast<int>(span / 0.002);
+    for (int i = 0; i < steps; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+
+    const Value s1 = call("world_state", "{}");
+    const Value& b1 = val(s1)["bodies"].at(1);
+    const double v1 = -(b1["vx"].as_double() * ux + b1["vy"].as_double() * uy);
+
+    const double a_meas = (v1 - v0) / span;
+    const double a_want = g * (sin_t - mu_k * cos_t);
+
+    check_near(a_meas, a_want, 0.12 * a_want,
+               "斜面上滑动的加速度应为 g(sinθ − μk·cosθ) = " +
+                   std::to_string(a_want) + " m/s²");
+
+    // ── C. 不能陷进斜块里
+    const Value st2 = call("world_state", "{}");
+    const Value& b2 = val(st2)["bodies"].at(1);
+    const double nx = -sin_t;
+    const double ny = cos_t;
+    const double px = 0.0 + nx * 0.2;
+    const double py = 3.0 + ny * 0.2;
+    const double dist = (b2["x"].as_double() - px) * nx + (b2["y"].as_double() - py) * ny;
+    check(dist >= 0.25 - 0.03, "球心到斜面距离不应小于半径（实际 " +
+                                   std::to_string(dist) + " m）—— 不能陷进斜块");
+}
+
 }  // namespace
 
 int main() {
@@ -333,6 +424,7 @@ int main() {
     test_collision();
     test_spring();
     test_pendulum();
+    test_incline();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

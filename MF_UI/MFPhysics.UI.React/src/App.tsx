@@ -17,6 +17,12 @@ import PropertyPanel from "./components/PropertyPanel";
 import ForcePanel from "./components/ForcePanel";
 import DataPanel from "./components/DataPanel";
 import StatusBar from "./components/StatusBar";
+import AddObjectPanel, {
+  DEFAULT_SPEC,
+  defaultPlacement,
+  specToArgs,
+} from "./components/AddObjectPanel";
+import type { BodySpec } from "./components/AddObjectPanel";
 import {
   MODE_GROUPS,
   MODES,
@@ -62,6 +68,9 @@ export default function App() {
   const [log, setLog] = useState<string[]>([]);
   const [output, setOutput] = useState<{ fn: string; env: Envelope } | null>(null);
   const [lastError, setLastError] = useState<string | null>(null);
+
+  /** 「添加物体」面板的当前规格 —— 双击视口也按它投放。 */
+  const [addSpec, setAddSpec] = useState<BodySpec>(DEFAULT_SPEC);
 
   const mode: ModeSpec = useMemo(
     () => modeById(selectedModeId) ?? MODES[0],
@@ -179,37 +188,45 @@ export default function App() {
   // ── 在放置区内投放一个物体 ─────────────────────────────────────────────
   //
   // 放置区 = 地面以上的整片区域。y 仍要夹一次：双击落点离地面线很近时，
-  // 球心若低于半径就会**生成时已经嵌进地面**，引擎下一帧会把它弹起来，
-  // 看起来像"凭空跳了一下"。夹到 ground + r 之上就消除这个现象。
+  // 物体会**生成时已经嵌进地面**，引擎下一帧把它弹起来，看起来像凭空跳了一下。
+  // 夹到"底面刚好在地面上"的高度即可。斜块不夹 —— 它靠倾角摆在场景里，
+  // 强行抬到贴地反而会破坏用户想要的摆位。
   const placeBody = useCallback(
     (x: number, y: number) => {
       if (!addReady) {
         setLastError("引擎尚未提供 world_add_body，无法投放物体。");
         return;
       }
-      const radius = 0.35;
-      const safeY = Math.max(y, ground.y + radius + 1e-3);
-      const env = engineCall("world_add_body", {
-        shape: "circle",
-        x,
-        y: safeY,
-        radius,
-        mass: 1.5,
-        material: "rubber",
-      });
+
+      let safeY = y;
+      if (addSpec.shape === "circle") {
+        safeY = Math.max(y, ground.y + addSpec.radius + 1e-3);
+      } else if (addSpec.shape === "box") {
+        safeY = Math.max(y, ground.y + addSpec.height / 2 + 1e-3);
+      }
+
+      const env = engineCall("world_add_body", specToArgs(addSpec, x, safeY));
       if (env.isError) {
         setLastError(errorText(env));
         return;
       }
+      const shapeName =
+        addSpec.shape === "circle" ? "球体" : addSpec.shape === "box" ? "方块" : "斜块";
       setLog((prev) => [
         ...prev,
-        `投放小球（${x.toFixed(2)}, ${safeY.toFixed(2)}）`,
+        `添加${shapeName}（${x.toFixed(2)}, ${safeY.toFixed(2)}）μk=${addSpec.muK}`,
       ]);
       setLastError(null);
       refresh();
     },
-    [addReady, ground.y, refresh],
+    [addReady, addSpec, ground.y, refresh],
   );
+
+  /** 面板上的「添加」按钮：按几何算出合适的默认落点。 */
+  const addAtDefault = useCallback(() => {
+    const p = defaultPlacement(addSpec, ground);
+    placeBody(p.x, p.y);
+  }, [addSpec, ground, placeBody]);
 
   // ── 帧循环 ─────────────────────────────────────────────────────────────
   //
@@ -413,6 +430,13 @@ export default function App() {
       </main>
 
       <aside className="rightbar">
+        <AddObjectPanel
+          spec={addSpec}
+          enabled={addReady}
+          disabledReason="引擎尚未提供 world_add_body，无法添加物体。"
+          onChange={setAddSpec}
+          onAdd={addAtDefault}
+        />
         <PropertyPanel
           body={selectedBody}
           onClear={() => setSelectedId(null)}

@@ -82,6 +82,21 @@ export default function PropertyPanel({ body, onClear, editable }: Props) {
           </>
         )}
 
+        {/* 材质：必须显示实际生效的值。调参时看不到"现在到底是多少"，
+            就只能猜预设材质是什么，等于没参数。 */}
+        <div className="panel-section">材质</div>
+        <Row
+          label="动摩擦 μk"
+          value={fmt(body.frictionKinetic, 2)}
+          hint="滑动时受到的阻力系数；与地面/斜块的接触用它"
+        />
+        <Row
+          label="静摩擦 μs"
+          value={fmt(body.frictionStatic, 2)}
+          hint="决定能否粘住：斜面临界角 tanθ = μs"
+        />
+        <Row label="恢复系数 e" value={fmt(body.restitution, 2)} hint="碰撞弹性" />
+
         {!editable && (
           <div className="panel-note">
             编辑功能待引擎提供 <code>world_set_body</code>（Phase 1.2）。

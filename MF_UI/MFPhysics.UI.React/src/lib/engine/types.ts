@@ -43,6 +43,10 @@ export type BodySnapshot = {
   angularVelocity?: number;
   speed?: number;
   mass?: number;
+  /** 材质三件套：界面上要能看见每个物体的实际取值。 */
+  restitution?: number;
+  frictionStatic?: number;
+  frictionKinetic?: number;
   shape?: string;
   radius?: number;
   halfW?: number;
@@ -189,6 +193,9 @@ export function asWorldSnapshot(v: unknown): WorldSnapshot {
       angularVelocity: optNum(raw, "angularVelocity"),
       speed: optNum(raw, "speed"),
       mass: optNum(raw, "mass"),
+      restitution: optNum(raw, "restitution"),
+      frictionStatic: optNum(raw, "frictionStatic"),
+      frictionKinetic: optNum(raw, "frictionKinetic"),
       shape: typeof raw.shape === "string" ? raw.shape : undefined,
       radius: optNum(raw, "radius"),
       halfW: optNum(raw, "halfW"),

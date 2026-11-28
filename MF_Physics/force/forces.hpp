@@ -33,11 +33,16 @@ struct ForceReport {
 };
 
 /** 地面与物体的接触状态。 */
+/**
+ * 地面与物体的接触状态。
+ *
+ * 只描述"地面在哪、开不开" —— **摩擦与恢复系数属于物体**，不在这里。
+ * 早期版本把 friction / restitution 放在地面上，后果是所有物体无论材质
+ * 都得到同一组系数，「多球弹跳对照」其实从来没生效过。
+ */
 struct GroundState {
     bool enabled = true;
     double y = 0.0;
-    double friction = 0.5;
-    double restitution = 0.3;
 };
 
 /**
@@ -100,11 +105,16 @@ inline ForceReport analyze_forces(const Body& b, const Vec2& gravity,
     }
 
     // ④ 摩擦力：只在贴地且有相对滑动时存在；方向与滑动相反
-    if (grounded && normal_mag > 0.0 && g.friction > 0.0) {
+    //
+    //    系数用**物体自己的**动摩擦因数 μk —— "你给物体设的 μk 就是它与地面
+    //    之间的值"。这比"地面一个值管所有物体"更符合教学直觉，
+    //    也是不同材质在同一地面上表现不同的前提。
+    if (grounded && normal_mag > 0.0) {
+        const double mu_k = b.material.friction_kinetic;
         const double vx = b.velocity.x;
-        if (std::fabs(vx) > 1e-4) {
-            const Vec2 f{-g.friction * normal_mag * (vx > 0 ? 1.0 : -1.0), 0.0};
-            r.items.push_back({"friction", "摩擦力 f", f});
+        if (mu_k > 0.0 && std::fabs(vx) > 1e-4) {
+            const Vec2 f{-mu_k * normal_mag * (vx > 0.0 ? 1.0 : -1.0), 0.0};
+            r.items.push_back({"friction", "摩擦力 f（μk·N）", f});
             r.net += f;
         }
     }
