@@ -84,6 +84,7 @@ inline bool on_ground(const Body& b, const GroundState& g, double tol = 1e-6) {
  */
 inline ForceReport analyze_forces(const Body& b, const Vec2& gravity,
                                   const GroundState& g) {
+    (void)g;  // 地面参数现在只有 on_ground 用；接触力已改由求解器冲量提供
     ForceReport r;
     r.net = Vec2{0.0, 0.0};
     if (!b.is_dynamic()) {
@@ -105,41 +106,15 @@ inline ForceReport analyze_forces(const Body& b, const Vec2& gravity,
         r.net += fd;
     }
 
-    // ③ 地面支持力：抵消向下的合力，且不小于 0（地面只能推不能拉）
-    const bool grounded = on_ground(b, g);
-    double normal_mag = 0.0;
-    if (grounded) {
-        normal_mag = std::fmax(0.0, -r.net.y);
-        if (normal_mag > 0.0) {
-            const Vec2 n{0.0, normal_mag};
-            r.items.push_back({"normal", "支持力 N（地面约束）", n});
-            r.net += n;
-        }
-    }
-
-    // ④ 摩擦力：只在贴地且有相对滑动时存在；方向与滑动相反
+    // ③ 支持力与摩擦力**不在这里算**。
     //
-    //    系数用**物体自己的**动摩擦因数 μk —— "你给物体设的 μk 就是它与地面
-    //    之间的值"。这比"地面一个值管所有物体"更符合教学直觉，
-    //    也是不同材质在同一地面上表现不同的前提。
-    if (grounded && normal_mag > 0.0) {
-        const double mu_k = b.material.friction_kinetic;
-
-        // 判据用**接触点**的切向速度，不是质心速度。
-        // 纯滚动的球质心在飞速前进，但接触点相对地面速度为零，
-        // 摩擦力应当为 0 —— 用质心速度会把"滚动"误报成一个 5.89 N 的滑动摩擦，
-        // 屏幕上就会出现一个根本没发生的力。
-        const Vec2 rc{0.0, -half_height(b)};
-        const Vec2 vp = b.velocity +
-                        Vec2{-b.angular_velocity * rc.y, b.angular_velocity * rc.x};
-        const double vx = vp.x;
-
-        if (mu_k > 0.0 && std::fabs(vx) > 1e-3) {
-            const Vec2 f{-mu_k * normal_mag * (vx > 0.0 ? 1.0 : -1.0), 0.0};
-            r.items.push_back({"friction", "摩擦力 f（μk·N）", f});
-            r.net += f;
-        }
-    }
+    //    早先这里按"水平地面"合成：法线恒竖直 (0, -net.y)、摩擦恒水平。
+    //    遇到斜面就完全错了 —— 物块压在斜面上，界面会画出竖直向上的支持力，
+    //    而真实接触面是斜的。
+    //
+    //    现在由 World::forces_of 直接读求解器施加的**法向/切向冲量**，
+    //    天然垂直于、沿着真实接触面。这里只负责不依赖接触面的主动力
+    //    （重力、介质阻尼），以及弹簧/约束（在 world.cpp 里加）。
 
     return r;
 }

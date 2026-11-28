@@ -347,6 +347,21 @@ inline double friction_impulse(double need, double jn, double mu_s, double mu_k)
 }
 
 /**
+ * 低速接触不施加恢复。
+ *
+ * 真实材料的恢复系数随撞击速度下降，静止时趋近 0；这里用速度阈值近似。
+ * 不做这件事有两个后果：
+ *   ① 静止物体的法向冲量被放大成 (1+e)·mg，受力面板显示的"支持力"
+ *      比 mg 大 35%（实测 52.97 N vs 39.24 N）；
+ *   ② 静止物体每帧都被弹一下，再被静止阈值压回去，产生肉眼可见的抖动。
+ */
+constexpr double kRestitutionThreshold = 0.3;  // m/s
+
+inline double restitution_at(double vn, double e) {
+    return std::fabs(vn) > kRestitutionThreshold ? e : 0.0;
+}
+
+/**
  * 求解一次接触。
  *
  * 两步：
@@ -371,15 +386,26 @@ inline Vec2 point_velocity(const Body& body, const Vec2& r) {
  *
  * 关键在 `cross(r, J)` 这一项：冲量偏离质心就会产生角速度变化。
  * 少了它，球永远只滑不滚、盒子永远只推不翻。
+ *
+ * @param is_normal 是否为法向冲量。分开记账是为了让受力面板能画出
+ *        "垂直接触面的支持力"与"沿接触面的摩擦力"，而不是一个笼统的合力。
  */
 inline void apply_contact_impulse(Body& a, Body& b, const Vec2& J, const Vec2& rA,
-                                  const Vec2& rB) {
+                                  const Vec2& rB, bool is_normal) {
     a.velocity -= J * a.inv_mass();
     a.angular_velocity -= a.inv_inertia() * cross(rA, J);
     b.velocity += J * b.inv_mass();
     b.angular_velocity += b.inv_inertia() * cross(rB, J);
+
     a.contact_impulse -= J;
     b.contact_impulse += J;
+    if (is_normal) {
+        a.contact_normal_impulse -= J;
+        b.contact_normal_impulse += J;
+    } else {
+        a.contact_tangent_impulse -= J;
+        b.contact_tangent_impulse += J;
+    }
 }
 
 /**
@@ -430,7 +456,7 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c,
     }
 
     // 恢复系数取两者较小值：一个不弹的球碰一个弹的球，整体不该更弹
-    const double e = std::fmin(a.material.restitution, b.material.restitution);
+    const double e_base = std::fmin(a.material.restitution, b.material.restitution);
 
     // 接触面系数的合成规则：
     //   · 对手是**静态景物**（地面/斜面/墙）→ 直接用动态物体自己的系数。
@@ -468,8 +494,8 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c,
             const double rnB = cross(rB, n);
             const double kn = wsum + iA * rnA * rnA + iB * rnB * rnB;
             if (kn > 0.0) {
-                jn = -(1.0 + e) * vn / kn;
-                apply_contact_impulse(a, b, n * jn, rA, rB);
+                jn = -(1.0 + restitution_at(vn, e_base)) * vn / kn;
+                apply_contact_impulse(a, b, n * jn, rA, rB, true);
             }
         }
 
@@ -485,7 +511,7 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c,
             if (kt > 0.0) {
                 const double need = -dot(rv2, t) / kt;
                 const double jt = friction_impulse(need, jn, mu_s, mu_k);
-                apply_contact_impulse(a, b, t * jt, rA, rB);
+                apply_contact_impulse(a, b, t * jt, rA, rB, false);
             }
         }
 

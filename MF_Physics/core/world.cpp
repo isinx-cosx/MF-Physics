@@ -366,9 +366,11 @@ void World::resolve_ground(Body& b) const {
         const double kn = b.inv_mass() + b.inv_inertia() * rn * rn;
         if (kn <= 0.0) continue;
 
-        const double jn = -(1.0 + e) * vn / kn;
+        const double jn = -(1.0 + restitution_at(vn, e)) * vn / kn;
         b.velocity += n * (jn * b.inv_mass());
         b.angular_velocity += b.inv_inertia() * cross(r, n * jn);
+        b.contact_impulse += n * jn;
+        b.contact_normal_impulse += n * jn;
 
         // 摩擦：用接触点速度，球才会滚起来
         const Vec2 vp = point_velocity(b, r);
@@ -385,6 +387,8 @@ void World::resolve_ground(Body& b) const {
         const double jt = friction_impulse(need, jn, mu_s, mu_k);
         b.velocity += t * (jt * b.inv_mass());
         b.angular_velocity += b.inv_inertia() * cross(r, t * jt);
+        b.contact_impulse += t * jt;
+        b.contact_tangent_impulse += t * jt;
 
         // 滚动阻力：没有它，纯滚动的球会永远滚下去
         if (jn > 0.0) apply_rolling_resistance(b, jn);
@@ -475,17 +479,26 @@ ForceReport World::forces_of(int id) const {
         }
     }
 
-    // ④ 碰撞/斜面接触是冲量，按「平均力 = 冲量 / dt」折算 —— 这是严格的时间平均。
-    //    法向与摩擦都累加在同一个向量里，所以这里显示的是**接触合力 R**
-    //    （斜面上就是 N 与 f 的合成），不是单独的 N。
+    // ④ 接触力：直接取求解器施加的**法向**与**切向**冲量，按「平均力 = 冲量/dt」折算。
     //
-    //    被"固定"的物体不显示这一项：resolve_contact 对静态体虽然推不动它，
-    //    仍会累加 contact_impulse，不跳过的话界面会显示一个"压在它身上的力"。
+    //    这样得到的 N 与 f 天然垂直于/沿着**真实接触面** ——
+    //    斜面就是垂直斜面的支持力、沿斜面的摩擦力，不会再出现
+    //    "斜面上却显示竖直支持力"这种错（那是早先另算一套水平地面公式造成的）。
+    //
+    //    被"固定"的物体不显示：它由外部约束托着，画出来的力没有意义。
     const double dt = last_dt_;
-    if (b->is_dynamic() && dt > 1e-12 && length_sq(b->contact_impulse) > 1e-18) {
-        const Vec2 f = b->contact_impulse * (1.0 / dt);
-        r.items.push_back({"contact", "接触力 R（法向+摩擦合力）", f});
-        r.net += f;
+    if (b->is_dynamic() && dt > 1e-12) {
+        const Vec2 n_force = b->contact_normal_impulse * (1.0 / dt);
+        const Vec2 f_force = b->contact_tangent_impulse * (1.0 / dt);
+
+        if (length_sq(n_force) > 1e-18) {
+            r.items.push_back({"normal", "支持力 N（垂直接触面）", n_force});
+            r.net += n_force;
+        }
+        if (length_sq(f_force) > 1e-18) {
+            r.items.push_back({"friction", "摩擦力 f（沿接触面）", f_force});
+            r.net += f_force;
+        }
     }
 
     return r;

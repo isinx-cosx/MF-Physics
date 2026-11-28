@@ -118,6 +118,18 @@ struct Body {
      */
     Vec2 contact_impulse;
 
+    /**
+     * 接触冲量的**法向**与**切向**分解。
+     *
+     * 为什么要分开记：界面上要画的是"垂直斜面的支持力 N"和"沿斜面的摩擦力 f"，
+     * 这两个方向由**实际接触面**决定，不是固定竖直/水平的。
+     * 早先靠 analyze_forces 另算一套"水平地面"公式，遇到斜面就完全错了 ——
+     * 法线恒竖直、摩擦恒水平，和真实接触面毫无关系。
+     * 现在直接用求解器真正施加的两部分冲量折算，任何接触面（地面/斜面/碰撞）都对。
+     */
+    Vec2 contact_normal_impulse;
+    Vec2 contact_tangent_impulse;
+
     double mass = 1.0;   ///< kg。仅 Dynamic 有意义。
     bool sleeping = false;
 
@@ -216,7 +228,11 @@ struct Body {
     }
 
     /// step 开始时清零冲量累计（见 contact_impulse 的说明）
-    void clear_impulses() { contact_impulse = Vec2{}; }
+    void clear_impulses() {
+        contact_impulse = Vec2{};
+        contact_normal_impulse = Vec2{};
+        contact_tangent_impulse = Vec2{};
+    }
 
     // ── 诊断量（能量与动量守恒的自检依据）────────────────────────────────
 
