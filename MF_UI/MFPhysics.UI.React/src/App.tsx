@@ -177,17 +177,23 @@ export default function App() {
   }, [status]);
 
   // ── 在放置区内投放一个物体 ─────────────────────────────────────────────
+  //
+  // 放置区 = 地面以上的整片区域。y 仍要夹一次：双击落点离地面线很近时，
+  // 球心若低于半径就会**生成时已经嵌进地面**，引擎下一帧会把它弹起来，
+  // 看起来像"凭空跳了一下"。夹到 ground + r 之上就消除这个现象。
   const placeBody = useCallback(
     (x: number, y: number) => {
       if (!addReady) {
         setLastError("引擎尚未提供 world_add_body，无法投放物体。");
         return;
       }
+      const radius = 0.35;
+      const safeY = Math.max(y, ground.y + radius + 1e-3);
       const env = engineCall("world_add_body", {
         shape: "circle",
         x,
-        y,
-        radius: 0.35,
+        y: safeY,
+        radius,
         mass: 1.5,
         material: "rubber",
       });
@@ -197,12 +203,12 @@ export default function App() {
       }
       setLog((prev) => [
         ...prev,
-        `投放小球（${x.toFixed(2)}, ${y.toFixed(2)}）`,
+        `投放小球（${x.toFixed(2)}, ${safeY.toFixed(2)}）`,
       ]);
       setLastError(null);
       refresh();
     },
-    [addReady, refresh],
+    [addReady, ground.y, refresh],
   );
 
   // ── 帧循环 ─────────────────────────────────────────────────────────────

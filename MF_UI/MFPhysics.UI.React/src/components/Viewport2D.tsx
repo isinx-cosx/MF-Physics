@@ -37,13 +37,14 @@ const PX_PER_MPS = 16;
 const MAX_ARROW_PX = 150;
 
 /**
- * 放置区的世界坐标范围。
+ * 放置区 = **地面以上的整个空间**，没有 x 范围上限，也没有顶边。
  *
- * 刻意用**世界坐标**而不是屏幕比例：这样缩放/平移时放置区跟着场景走，
- * 用户放物体时看到的位置感是稳定的。若按屏幕比例画，一缩放"能放的位置"
- * 就变了，同一处点两次会落到不同的物理位置。
+ * 早期版本画了一个固定世界坐标的虚线方框（x ∈ [-9,9]、顶边 y=8），
+ * 结果框外明明也是"地面之上"，双击却没反应 —— 用户无法从界面上知道
+ * 边界在哪，只能靠试。现在区域就是半平面 y > ground.y，
+ * 用"贴着视口三条边、以地面为底边"的开放框来表达：缩放到哪里都能放。
  */
-const ZONE = { x0: -9, x1: 9, top: 8 };
+const PLACE_MARGIN = 6; // 框与视口边缘留白（CSS 像素）
 
 const COLORS = {
   bg: "#fafbfc",
@@ -203,12 +204,18 @@ export default function Viewport2D({
       const canvas = canvasRef.current;
       if (!canvas) return;
       const rect = canvas.getBoundingClientRect();
-      const w = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, size, ppm, center);
-      const inZone =
-        w.x >= ZONE.x0 && w.x <= ZONE.x1 && w.y >= ground.y && w.y <= ZONE.top;
-      if (inZone) onPlace(w.x, w.y);
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      // 双击在物体上时不投放：否则会"在球里生出一个球"，
+      // 而没有球间碰撞时它们会直接重叠，看起来像渲染错乱。
+      if (hitTest(px, py, bodies, size, ppm, center) !== null) return;
+
+      const w = screenToWorld(px, py, size, ppm, center);
+      // 判据只有一条：在地面以上。x 与 y 的正向都没有上限。
+      if (w.y > ground.y) onPlace(w.x, w.y);
     },
-    [size, ppm, center, ground.y, onPlace],
+    [bodies, size, ppm, center, ground.y, onPlace],
   );
 
   const resetView = useCallback(() => {
@@ -233,7 +240,7 @@ export default function Viewport2D({
         <span>
           ({center.x.toFixed(1)}, {center.y.toFixed(1)}) m
         </span>
-        <span className="hud-hint">双击放置区投放小球</span>
+        <span className="hud-hint">双击地面以上任意位置投放小球</span>
         <button type="button" onClick={resetView}>
           复位视图
         </button>
@@ -241,7 +248,7 @@ export default function Viewport2D({
       {bodies.length === 0 && (
         <div className="viewport-empty">
           <strong>场景为空</strong>
-          <span>双击「放置区」内任意位置可投放小球，或从左侧载入一个场景。</span>
+          <span>双击地面以上任意位置可投放小球，或从左侧载入一个场景。</span>
         </div>
       )}
     </div>
@@ -293,8 +300,8 @@ function drawScene(
   const y1 = center.y + size.h / (2 * ppm);
 
   drawGrid(ctx, size, ppm, x0, x1, y0, y1);
-  drawGround(ctx, size, ppm, center, ground, x0, x1);
-  drawPlacementZone(ctx, size, ppm, center, ground);
+  drawGround(ctx, size, ppm, center, ground);
+  drawPlacementFrame(ctx, size, ppm, center, ground);
   drawAxes(ctx, size, ppm, center);
 
   for (const b of bodies) drawBody(ctx, b, size, ppm, center, b.id === selectedId);
@@ -366,8 +373,6 @@ function drawGround(
   ppm: number,
   center: Point,
   ground: GroundInfo,
-  x0: number,
-  x1: number,
 ): void {
   if (!ground.enabled) return;
 
@@ -406,42 +411,53 @@ function drawGround(
   ctx.fillStyle = COLORS.groundLine;
   ctx.font = "12px -apple-system, 'Microsoft YaHei', sans-serif";
   ctx.fillText(`地面 y = ${ground.y.toFixed(2)} m`, 12, Math.min(size.h - 8, gy + 20));
-
-  // 尺度参考：范围外的地面提示
-  if (x0 > ZONE.x1 || x1 < ZONE.x0) {
-    ctx.fillStyle = COLORS.faint;
-    ctx.fillText("（放置区不在此视野内）", 12, Math.min(size.h - 26, gy + 38));
-  }
 }
 
-/** 放置区：虚线框 + 标签。可点击投放物体。 */
-function drawPlacementZone(
+/**
+ * 放置区边框。
+ *
+ * 画法：**三条边**（上、左、右）贴着视口内缘，底边留空 —— 因为底边就是地面线。
+ * 这样表达的是"从地面往上的整片区域"，而不是一个闭合的小方框；
+ * 缩放/平移到任何位置，框都跟着视口走，不会出现"框外也是地面上方却放不了"。
+ */
+function drawPlacementFrame(
   ctx: CanvasRenderingContext2D,
   size: Size,
   ppm: number,
   center: Point,
   ground: GroundInfo,
 ): void {
-  const tl = worldToScreen(ZONE.x0, ZONE.top, size, ppm, center);
-  const br = worldToScreen(ZONE.x1, ground.y, size, ppm, center);
+  if (!ground.enabled) return;
 
-  const w = br.x - tl.x;
-  const h = br.y - tl.y;
-  if (w <= 0 || h <= 0) return;
+  const gy = worldToScreen(0, ground.y, size, ppm, center).y;
+  const top = PLACE_MARGIN;
+  const left = PLACE_MARGIN;
+  const right = size.w - PLACE_MARGIN;
+  // 地面在视口上方时没有可放置区域；地面在视口下方时框延伸到视口底部
+  const bottom = Math.min(size.h - PLACE_MARGIN, gy);
+  if (bottom <= top || right <= left) return;
+
+  // 极淡的底色，告诉用户"这整块都能放"
+  ctx.fillStyle = "rgba(59, 130, 246, 0.035)";
+  ctx.fillRect(left, top, right - left, bottom - top);
 
   ctx.save();
   ctx.setLineDash([7, 5]);
   ctx.strokeStyle = COLORS.zone;
-  ctx.lineWidth = 1.5;
-  ctx.strokeRect(Math.round(tl.x) + 0.5, Math.round(tl.y) + 0.5, w, h);
+  ctx.lineWidth = 1.2;
+  ctx.beginPath();
+  ctx.moveTo(left, bottom);
+  ctx.lineTo(left, top);
+  ctx.lineTo(right, top);
+  ctx.lineTo(right, bottom);
+  ctx.stroke();
   ctx.restore();
 
-  // 标签放在左上角的内侧，避免被裁掉
+  // 标签刻意短：右上角有 HUD（比例/中心/复位），长标签会压到它上面。
+  // 完整说明在 HUD 里（"双击地面以上任意位置投放小球"），这里只标区域名。
   ctx.fillStyle = "#3b82f6";
   ctx.font = "12px -apple-system, 'Microsoft YaHei', sans-serif";
-  const labelX = Math.max(8, tl.x + 8);
-  const labelY = Math.max(14, tl.y + 16);
-  ctx.fillText("放置区", labelX, labelY);
+  ctx.fillText("放置区（地面以上）", left + 8, top + 16);
 }
 
 function drawAxes(
