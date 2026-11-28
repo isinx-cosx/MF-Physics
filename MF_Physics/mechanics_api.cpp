@@ -106,8 +106,7 @@ Value body_value(const Body& b, const World& w) {
     o.set("halfW", Value(b.shape.half_w));
     o.set("halfH", Value(b.shape.half_h));
 
-    // 三角形把三个**局部**顶点一并给出，前端据此绘制，不必自己推公式 ——
-    // 形状定义只有一个真源（Shape::tri_vertex），前端照抄即可。
+    // 三角形把三个**局部**顶点一并给出，前端据此绘制（形状定义只有一个真源）
     if (b.shape.kind == ShapeKind::Triangle) {
         Value vs = Value::make_array();
         for (int i = 0; i < 3; ++i) vs.push_back(vec2_value(b.shape.tri_vertex(i)));

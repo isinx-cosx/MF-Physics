@@ -34,8 +34,7 @@ struct Shape {
      *
      * 固定为直角三角形，直角在左下：
      *   v0 = (-hw, -hh)  v1 = (+hw, -hh)  v2 = (-hw, +hh)
-     * 斜边从右下走到左上，也就是"左高右低"的斜坡。
-     * 想换方向就转角度 —— 不额外做镜像参数，避免三套坐标系。
+     * 斜边从右下走到左上。想换方向就转角度。
      */
     Vec2 tri_vertex(int i) const {
         switch (i) {
@@ -57,7 +56,7 @@ struct Shape {
 
     /**
      * 绕质心的转动惯量 / 质量。
-     *   圆盘: ½mr²    矩形: m(a²+b²)/12    直角三角形: m(a²+b²)/18
+     *   圆盘: ½mr²    矩形: m(hw²+hh²)/3    直角三角形: 2m(hw²+hh²)/9
      */
     double inertia_per_mass() const {
         switch (kind) {
@@ -175,7 +174,7 @@ struct Body {
         return b;
     }
 
-    /** 直角三角形（斜块）：直角在左下，斜边从右下到左上。 */
+    /** 直角三角形（直角在左下，斜边从右下到左上）。 */
     static Body make_triangle(double width, double height, double mass, Vec2 pos = {},
                               double angle = 0.0) {
         Body b;
@@ -186,13 +185,6 @@ struct Body {
         b.mass = mass;
         b.position = pos;
         b.angle = angle;
-        return b;
-    }
-
-    static Body make_static_triangle(double width, double height, Vec2 pos = {},
-                                     double angle = 0.0) {
-        Body b = make_triangle(width, height, 0.0, pos, angle);
-        b.kind = BodyKind::Static;
         return b;
     }
 

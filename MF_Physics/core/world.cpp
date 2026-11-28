@@ -208,8 +208,7 @@ void World::resolve_collisions() {
             if (distance_sq(A.position, B.position) > rr * rr) continue;
 
             Contact c;
-            // 圆-圆、圆-旋转盒、圆-三角形（斜块）。
-            // 盒-盒与三角形-盒不做：需要 SAT + 多接触点，见 findings.md ADR-17。
+            // 圆-圆、圆-旋转盒、圆-三角形、盒-盒（SAT）。
             if (circle_circle(A, B, c)) {
                 resolve_contact(A, B, c);
             } else if (circle_obb(A, B, c)) {
@@ -220,6 +219,8 @@ void World::resolve_collisions() {
                 resolve_contact(A, B, c);
             } else if (circle_triangle(B, A, c)) {
                 resolve_contact(B, A, c);
+            } else if (obb_obb(A, B, c)) {
+                resolve_contact(A, B, c);
             }
         }
     }

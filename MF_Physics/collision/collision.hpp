@@ -113,10 +113,10 @@ inline bool point_in_triangle(const Vec2& p, const Vec2 w[3]) {
 }
 
 /**
- * 圆-三角形窄相位（斜块就是三角形）。
+ * 圆-三角形窄相位。
  *
- * 思路与 circle_obb 一致：先找三角形上离圆心最近的点（三条边各投影一次取最小），
- * 再用"圆心在内 / 在外"决定穿透深度。边上的情况由 clamp 覆盖，不用额外分支。
+ * 先找三角形上离圆心最近的点（三条边各投影一次取最小），
+ * 再用"圆心在内 / 在外"决定穿透深度。边的端点情况由 clamp 覆盖。
  *
  * @param out.normal 约定为**从 A（圆）指向 B（三角形）**
  */
@@ -156,13 +156,78 @@ inline bool circle_triangle(const Body& circle, const Body& tri, Contact& out) {
     const Vec2 dir = best_p - c;  // 圆心 → 表面
     const double dist = std::sqrt(best_d2);
     if (dist <= 1e-12) {
-        out.normal = Vec2{1.0, 0.0};  // 完全重合，取确定性方向
+        out.normal = Vec2{1.0, 0.0};
         out.penetration = r;
         return true;
     }
 
     out.normal = dir / dist;                 // 圆 → 三角形
     out.penetration = inside ? r + dist : r - dist;
+    return true;
+}
+
+/**
+ * 盒-盒（两个可旋转矩形）的分离轴（SAT）检测。
+ *
+ * 二维 OBB 只需检查 **4 条轴**：两个盒子各两条边的法线。
+ * 若某个轴上两投影不重叠 → 分离，直接返回；否则记录重叠最小的一条轴，
+ * 它的重叠量就是 MTV（最小平移向量）——把两者沿它推开即可。
+ *
+ * 接触点不计算，只用**线性冲量 + 位置分离**：
+ * 本项目目前没有接触力矩（球的接触也不产生自转），
+ * 给盒子单独加力矩会让"堆叠"瞬间变成"翻倒"，与其它形状行为不一致。
+ * 代价是盒子不会自己躺平 —— 这正是"把盒子转个角度当斜面"能成立的原因：
+ * 用户设定的倾角会保持住。
+ *
+ * @param out.normal 约定为**从 A 指向 B**
+ */
+inline bool obb_obb(const Body& a, const Body& b, Contact& out) {
+    if (a.shape.kind != ShapeKind::Box || b.shape.kind != ShapeKind::Box) return false;
+
+    Vec2 va[4];
+    Vec2 vb[4];
+    const auto corners = [](const Body& x, Vec2 v[4]) {
+        const double hw = x.shape.half_w;
+        const double hh = x.shape.half_h;
+        const Vec2 local[4] = {{-hw, -hh}, {hw, -hh}, {hw, hh}, {-hw, hh}};
+        for (int i = 0; i < 4; ++i) v[i] = x.position + rotate(local[i], x.angle);
+    };
+    corners(a, va);
+    corners(b, vb);
+
+    const Vec2 axes[4] = {
+        {std::cos(a.angle), std::sin(a.angle)},
+        {-std::sin(a.angle), std::cos(a.angle)},
+        {std::cos(b.angle), std::sin(b.angle)},
+        {-std::sin(b.angle), std::cos(b.angle)},
+    };
+
+    double best_overlap = 1e300;
+    Vec2 best_axis{0.0, 1.0};
+
+    for (const auto& ax : axes) {
+        double a_min = 1e300, a_max = -1e300;
+        double b_min = 1e300, b_max = -1e300;
+        for (int i = 0; i < 4; ++i) {
+            const double pa = dot(va[i], ax);
+            const double pb = dot(vb[i], ax);
+            a_min = std::fmin(a_min, pa);
+            a_max = std::fmax(a_max, pa);
+            b_min = std::fmin(b_min, pb);
+            b_max = std::fmax(b_max, pb);
+        }
+        const double overlap = std::fmin(a_max, b_max) - std::fmax(a_min, b_min);
+        if (overlap <= 0.0) return false;  // 找到分离轴
+        if (overlap < best_overlap) {
+            best_overlap = overlap;
+            best_axis = ax;
+        }
+    }
+
+    // 方向统一成 A → B，否则位置修正会把两者往同一边推（叠在一起）
+    const Vec2 d = b.position - a.position;
+    out.normal = dot(d, best_axis) >= 0.0 ? best_axis : best_axis * -1.0;
+    out.penetration = best_overlap;
     return true;
 }
 

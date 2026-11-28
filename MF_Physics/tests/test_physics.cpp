@@ -413,45 +413,89 @@ void test_incline() {
                                    std::to_string(dist) + " m）—— 不能陷进斜块");
 }
 
-// ── ⑩ 三角形斜块 + world_set_body（拖拽改位置）────────────────────────────
-void test_triangle_and_drag() {
-    call("world_create",
-         R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
-    // 直角三角形：顶点 (-3,0) (3,0) (-3,3)；斜边从 (3,0) 到 (-3,3)，坡度 26.57°
-    call("world_add_body",
-         R"({"shape":"triangle","x":0,"y":1.5,"width":6,"height":3,)"
-         R"("static":true,"material":"stone"})");
+// ── ⑩ 盒-盒：滑块沿旋转方块（斜面）下滑 + world_set_body（拖拽）──────────
+//
+// 斜块不做成三角形，直接用**旋转的矩形** —— 于是必须有盒-盒 SAT，
+// 否则滑块会穿过斜面。这条测试同时也锁住了"两盒接触不陷入"。
+void test_box_on_ramp_and_drag() {
+    const double th = 0.5235987756;  // 30°
+    const double nx = -std::sin(th);
+    const double ny = std::cos(th);
 
-    // 斜边法线（朝上）= (0.447, 0.894)，球心 = 斜边中点 + 法线×r
-    const double nx = 0.4472135955;
-    const double ny = 0.8944271910;
-    const double r = 0.3;
-    char buf[384];
-    std::snprintf(buf, sizeof(buf),
-                  R"({"shape":"circle","x":%.5f,"y":%.5f,"radius":%.3f,"mass":1,)"
-                  R"("material":"ice","friction_static":0.9,"friction_kinetic":0.5,)"
-                  R"("restitution":0,"linear_damping":0})",
-                  0.0 + nx * r, 1.5 + ny * r, r);
-    call("world_add_body", buf);
+    // ── A0. 三角形：圆压在斜边上应站住、不穿透
+    {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+        call("world_add_body",
+             R"({"shape":"triangle","x":0,"y":1.5,"width":6,"height":3,)"
+             R"("static":true,"material":"stone"})");
+        const double tnx = 0.4472135955;  // 斜边法线（朝上）
+        const double tny = 0.8944271910;
+        char tb[384];
+        std::snprintf(tb, sizeof(tb),
+                      R"({"shape":"circle","x":%.5f,"y":%.5f,"radius":0.3,"mass":1,)"
+                      R"("material":"ice","friction_static":0.9,"friction_kinetic":0.5,)"
+                      R"("restitution":0,"linear_damping":0})",
+                      tnx * 0.3, 1.5 + tny * 0.3);
+        call("world_add_body", tb);
+        for (int i = 0; i < 400; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+        const Value st = call("world_state", "{}");
+        const Value& ball = val(st)["bodies"].at(1);
+        const double v = std::hypot(ball["vx"].as_double(), ball["vy"].as_double());
+        check(v < 0.1, "三角形：μs=0.9 > tanθ=0.5，球应站住（实际 " +
+                           std::to_string(v) + " m/s）");
+        check(ball["y"].as_double() > 1.0,
+              "球不应穿过三角形（实际 y=" + std::to_string(ball["y"].as_double()) + "）");
+        const Value& verts = val(st)["bodies"].at(0)["vertices"];
+        check(verts.is_array() && verts.size() == 3, "三角形应返回 3 个局部顶点");
+    }
 
+    auto load = [&](double mu_s, double mu_k) {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+        // 斜面：静态矩形 12×0.4，转 30°，中心 (0,3)
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":3,"width":12,"height":0.4,)"
+             R"("angle":0.5235987756,"static":true,"material":"wood"})");
+        // 滑块：0.8×0.5 的盒子，**同样转 30°**，贴在斜面上
+        char buf[384];
+        std::snprintf(buf, sizeof(buf),
+                      R"({"shape":"box","x":%.6f,"y":%.6f,"width":0.8,"height":0.5,)"
+                      R"("angle":0.5235987756,"mass":2,"material":"steel",)"
+                      R"("friction_static":%.3f,"friction_kinetic":%.3f,)"
+                      R"("restitution":0,"linear_damping":0})",
+                      nx * (0.2 + 0.25), 3.0 + ny * (0.2 + 0.25), mu_s, mu_k);
+        call("world_add_body", buf);
+    };
+
+    // A. 低摩擦 → 应沿斜面下滑，且不陷进去
+    load(0.05, 0.03);
     for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+    {
+        const Value st = call("world_state", "{}");
+        const Value& s = val(st)["bodies"].at(1);
+        // 到斜面中心线的法向距离，应仍约等于 半高 + 斜面半厚 = 0.45
+        const double d = (s["x"].as_double() - 0.0) * nx + (s["y"].as_double() - 3.0) * ny;
+        check(std::fabs(d - 0.45) < 0.08,
+              "滑块应贴在斜面上（法向距离应约 0.45，实际 " + std::to_string(d) + "）");
+        check(s["x"].as_double() < -0.3,
+              "低摩擦滑块应沿斜面下滑（实际 x=" + std::to_string(s["x"].as_double()) + "）");
+    }
 
-    const Value st = call("world_state", "{}");
-    const Value& ball = val(st)["bodies"].at(1);
-    const double v = std::hypot(ball["vx"].as_double(), ball["vy"].as_double());
-    const double y = ball["y"].as_double();
+    // B. 高摩擦 → 应站住
+    load(0.9, 0.6);
+    for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+    {
+        const Value st = call("world_state", "{}");
+        const Value& s = val(st)["bodies"].at(1);
+        const double v = std::hypot(s["vx"].as_double(), s["vy"].as_double());
+        check(v < 0.1, "μs=0.9 > tan30°：滑块应停在斜面上（实际速率 " +
+                           std::to_string(v) + " m/s）");
+    }
 
-    check(v < 0.1, "三角形斜块：μs=0.9 > tanθ=0.5，球应站住（实际速率 " +
-                       std::to_string(v) + " m/s）");
-    check(y > 1.0, "球不应穿过三角形掉下去（实际 y=" + std::to_string(y) + "）");
-
-    // 检查三角形确实输出三个顶点（前端靠它绘制）
-    const Value& verts = ball.is_null() ? ball : val(st)["bodies"].at(0)["vertices"];
-    check(verts.is_array() && verts.size() == 3, "三角形应返回 3 个局部顶点供前端绘制");
-
-    // ── world_set_body：拖拽改位置
+    // C. world_set_body（拖拽的引擎入口）
     const Value moved = call("world_set_body", "{\"id\":2,\"x\":2.5,\"y\":5.0}");
-    check(!val(moved)["ok"].as_bool() == false, "world_set_body 应成功");
+    check(val(moved)["ok"].as_bool(), "world_set_body 应返回 ok");
     const Value after = call("world_state", "{}");
     const Value& b2 = val(after)["bodies"].at(1);
     check_near(b2["x"].as_double(), 2.5, 1e-9, "world_set_body 应把 x 改成 2.5");
@@ -470,7 +514,7 @@ int main() {
     test_spring();
     test_pendulum();
     test_incline();
-    test_triangle_and_drag();
+    test_box_on_ramp_and_drag();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

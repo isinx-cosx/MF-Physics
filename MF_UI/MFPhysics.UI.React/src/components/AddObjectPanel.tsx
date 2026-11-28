@@ -16,7 +16,7 @@
 
 import type { GroundInfo } from "../lib/engine/types";
 
-export type BodyShape = "circle" | "box" | "ramp";
+export type BodyShape = "circle" | "box" | "triangle";
 
 export type BodySpec = {
   shape: BodyShape;
@@ -54,9 +54,9 @@ export function specForShape(prev: BodySpec, shape: BodyShape): BodySpec {
       return { ...prev, shape, radius: 0.35, mass: 1.5, isStatic: false };
     case "box":
       return { ...prev, shape, width: 1.2, height: 1.2, angleDeg: 0, mass: 4, isStatic: false };
-    case "ramp":
-      // 三角形斜块：6×3 的直角三角形，斜边约 26.6°，默认静态
-      return { ...prev, shape, width: 6, height: 3, angleDeg: 0, mass: 1, isStatic: true };
+    case "triangle":
+      // 直角三角形原语（不是"斜块"预设）：想当斜面就自己定尺寸 + 勾固定
+      return { ...prev, shape, width: 4, height: 3, angleDeg: 0, mass: 1, isStatic: false };
   }
 }
 
@@ -68,8 +68,8 @@ export function specForShape(prev: BodySpec, shape: BodyShape): BodySpec {
  */
 export function defaultPlacement(spec: BodySpec, ground: GroundInfo): { x: number; y: number } {
   const gy = ground.enabled ? ground.y : 0;
-  if (spec.shape === "ramp") {
-    // 三角形：底边在局部 y=-half_h，所以中心抬高 height/2 就让它底面贴地
+  if (spec.shape === "triangle") {
+    // 三角形底边在局部 y=-half_h，中心抬高 height/2 就让它底面贴地
     return { x: 0, y: gy + spec.height / 2 };
   }
   if (spec.shape === "box") {
@@ -95,7 +95,7 @@ export function specToArgs(spec: BodySpec, x: number, y: number): Record<string,
   // 立方块是 box，斜块是**三角形**（直角在左下，斜边即斜面）
   return {
     ...base,
-    shape: spec.shape === "ramp" ? "triangle" : "box",
+    shape: spec.shape === "triangle" ? "triangle" : "box",
     x,
     y,
     width: spec.width,
@@ -125,7 +125,7 @@ export default function AddObjectPanel({
   // 斜块的倾角由**宽高比**决定（三角形斜边），不是 angleDeg；
   // 方块才用 angleDeg。判据必须按同一个角算，否则临界角提示是错的。
   const slopeDeg =
-    spec.shape === "ramp"
+    spec.shape === "triangle"
       ? (Math.atan2(spec.height, spec.width) * 180) / Math.PI
       : spec.angleDeg;
   const tanLimit = Math.tan((slopeDeg * Math.PI) / 180);
@@ -144,7 +144,7 @@ export default function AddObjectPanel({
                 [
                   ["circle", "球体"],
                   ["box", "方块"],
-                  ["ramp", "斜块"],
+                  ["triangle", "三角形"],
                 ] as Array<[BodyShape, string]>
               ).map(([k, label]) => (
                 <button

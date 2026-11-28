@@ -211,7 +211,7 @@ export default function App() {
         return;
       }
       const shapeName =
-        addSpec.shape === "circle" ? "球体" : addSpec.shape === "box" ? "方块" : "斜块";
+        addSpec.shape === "circle" ? "球体" : addSpec.shape === "box" ? "方块" : "三角形";
       setLog((prev) => [
         ...prev,
         `添加${shapeName}（${x.toFixed(2)}, ${safeY.toFixed(2)}）μk=${addSpec.muK}`,

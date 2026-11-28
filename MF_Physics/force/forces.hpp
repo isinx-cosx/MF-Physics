@@ -54,8 +54,13 @@ struct GroundState {
  */
 inline double half_height(const Body& b) {
     if (b.shape.kind == ShapeKind::Circle) return b.shape.radius;
-    if (b.shape.kind == ShapeKind::Box) return b.shape.half_h;
-    // 三角形：取**旋转后**最低顶点到中心的竖直距离 —— 斜块倾斜时这才对
+    if (b.shape.kind == ShapeKind::Box) {
+        // 旋转后的支撑函数：|hw·sinθ| + |hh·cosθ|。
+        // 用固定的 half_h 会让转 90° 的板子半个身子陷进地里。
+        return std::fabs(b.shape.half_w * std::sin(b.angle)) +
+               std::fabs(b.shape.half_h * std::cos(b.angle));
+    }
+    // 三角形：取**旋转后**最低顶点到中心的竖直距离
     double lowest = 0.0;
     for (int i = 0; i < 3; ++i) {
         const Vec2 v = rotate(b.shape.tri_vertex(i), b.angle);
