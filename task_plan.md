@@ -1,80 +1,101 @@
 # Multifunctional-Physics — 任务规划
 
 > MVS 工作室 · 多功能物理仿真平台
+>
+> 技术栈：**C++17 引擎 · Rust + Tauri v2 宿主 · TypeScript + Vue 3 界面**
+> 架构细节见 [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md)。
 
 ## 项目概述
 
-构建一个模块化的桌面物理仿真软件，涵盖经典力学、粒子系统、电磁学、天体物理、热力学五大领域。GUI 交互 + 内嵌脚本控制台，2D/3D 并存可切换。架构对标 MF-Mathematics 项目。
+构建一个模块化的桌面物理仿真软件，涵盖经典力学、粒子系统、电磁学、
+天体物理、热力学五大领域。GUI 交互 + 内嵌脚本控制台，2D/3D 并存可切换。
+架构对标 MF-Mathematics。
 
-- **平台**: Windows/macOS/Linux 桌面
-- **技术栈**: Python 3.10+ · PySide6 · NumPy
+- **平台**: Windows（后续 macOS/Linux）
 - **定位**: 教育演示 + 科研精度通用工具
+- **真值**: C++ 引擎里的 `World`；前端只做投影
 
 ---
 
-## Phase 1：经典力学基础框架 ✅ 进行中
+## Phase 1：经典力学基础框架
 
-### 1.1 项目骨架 ✅
-- [x] CLAUDE.md（Agent 宪法）
-- [x] config.json、requirements.txt、.gitignore
-- [x] 目录结构创建
-- [x] Git 初始化
+### 1.1 三层骨架 + C ABI ✅
+- [x] `api.h` / `api.cpp` — `function_exists` / `physics_call`
+- [x] `mf_export.h` — 仅 DLL 目标定义 `MF_BUILD_DLL`
+- [x] `registry.hpp/.cpp` — 注册表 + 分发
+- [x] `json.hpp` — 零依赖 JSON（复用数学工程）
+- [x] `api_helpers.h` — 参数提取 + 错误信封 + `require_finite`
+- [x] `introspect_api.cpp` — `list_functions` / `physics_info`
+- [x] `CMakeLists.txt` + `sources.txt` + `tools/build-*.bat`
+- [x] `tests/test_contract.cpp` — 17/17 通过（含注册表 count 强断言）
 
-### 1.2 Core 层 ✅
-- [ ] `physics_object.py` — PhysicsObject 统一结果容器
-- [ ] `registry.py` — @register + dispatch + LRU 缓存
-- [ ] `body.py` — Body + Material（2D/3D 统一物体模型）
-- [ ] `force.py` — Gravity / Spring / Drag / ConstantForce / Buoyancy / ForceField
-- [ ] `world.py` — World 世界容器（step / state / reset / 碰撞检测）
-- [ ] `solver.py` — Euler / Verlet / RK4 求解器
-- [ ] `scene.py` — Scene + Camera2D 场景图
+### 1.2 Core 层 ⏳
+- [x] `core/vec.hpp` — Vec2 / dot / cross / rotate / wrap_angle
+- [x] `core/material.hpp` — 材质 + 6 种预设
+- [x] `core/body.hpp` — Body / Shape / BodyKind
+- [ ] `core/world.hpp` / `world.cpp` — 容器、step、快照/回滚
+- [ ] `core/integrator.hpp` / `integrator.cpp` — Euler / SemiImplicit / Verlet / RK4
+- [ ] `core/energy.hpp` — 守恒量诊断（能量/动量）
 
-### 1.3 Utils 层 ✅
-- [ ] `units.py` — 单位转换 + 20+ 物理常数
-- [ ] `config_manager.py` — ConfigManager 单例
+### 1.3 Force 层 ⏳
+- [ ] `force/gravity.cpp` — 恒定重力 + 万有引力
+- [ ] `force/spring.cpp` — 胡克定律（线性/非线性）
+- [ ] `force/drag.cpp` — 线性 + 二次阻力
+- [ ] `force/buoyancy.cpp` — 浮力
+- [ ] `force/field.cpp` — 任意力场组合器
 
-### 1.4 Mechanics 模块 ⏳
-- [ ] `rigid_body.py` — 刚体动力学
-- [ ] `collision.py` — 碰撞检测与响应（AABB / SAT / 冲量求解）
-- [ ] `constraints.py` — 约束系统（铰链、弹簧约束、距离约束）
-- [ ] `mechanics/__init__.py` — 模块入口 + FUNC_MAP
+### 1.4 Collision 层 ⏳
+- [ ] `collision/aabb.cpp` — 宽相位
+- [ ] `collision/circle.cpp` — 圆-圆
+- [ ] `collision/sat.cpp` — 分离轴（OBB）
+- [ ] `collision/impulse.cpp` — 冲量求解（含摩擦）
 
-### 1.5 基础 UI 层 ⏳
-- [ ] `main.py` — 应用入口
-- [ ] `main_window.py` — 主窗口（对标数学项目 MainWindow）
-- [ ] `viewport_2d.py` — 2D 视口（QGraphicsScene）
-- [ ] `timeline.py` — 时间轴/播放控制
-- [ ] `property_panel.py` — 属性面板（选中物体可编辑）
-- [ ] `script_console.py` — Python 脚本控制台
-- [ ] QSS 主题（light.qss / dark.qss）
+### 1.5 Mechanics API 层 ⏳
+- [ ] `mechanics_api.cpp` — 刚体动力学 action 注册
+- [ ] `math_bridge.cpp` — 动态加载 `mf_mathematics.dll`
 
-### 1.6 预置场景 + 集成验证 ⏳
-- [ ] 场景 1：自由落体
-- [ ] 场景 2：单摆
-- [ ] 场景 3：弹性碰撞
-- [ ] 场景 4：弹簧振子
-- [ ] 场景 5：抛体运动
-- [ ] 端到端启动验证
+### 1.6 Rust 宿主 ⏳
+- [ ] `Cargo.toml` / `build.rs` / `tauri.conf.json`
+- [ ] `src/engine.rs` — DLL 加载 + 三级缓冲（4/16/64 MB）
+- [ ] `src/hostobject.rs` — WebView2 `AddHostObjectToScript` 同步桥
+- [ ] `src/handlers.rs` — `Dispatch` / `DispatchJob`
+- [ ] `src/main.rs` / `src/logging.rs`
+
+### 1.7 前端 ⏳
+- [ ] `package.json` / `vite.config.ts` / `tsconfig.json`
+- [ ] `src/lib/bridge.ts` — `engineCall`，永不 throw
+- [ ] `src/lib/engine/engineMap.ts` — 模式名 → action 唯一真源
+- [ ] `src/components/Viewport2D.vue` — Canvas 2D + 相机变换 + 拾取
+- [ ] `src/components/Timeline.vue` — 播放/暂停/单步/倍速
+- [ ] `src/components/PropertyPanel.vue` — 质量/速度/材质编辑
+
+### 1.8 预置场景 + 端到端验证 ⏳
+- [ ] 场景 1：自由落体（能量守恒断言）
+- [ ] 场景 2：单摆（周期误差 < 0.1%）
+- [ ] 场景 3：弹性碰撞（动量 + 动能守恒）
+- [ ] 场景 4：弹簧振子（总能量守恒）
+- [ ] 场景 5：抛体运动（射程解析解对比）
+- [ ] 启动 `mf-physics-host.exe` 端到端验证
 
 ---
 
-## Phase 2：用户系统 + 网站集成 ⏳（后续）
+## Phase 2：用户系统 + 网站集成 ⏳
 
 - [ ] 复用 MF_User 登录/注册体系
 - [ ] 网站下载页 + 试用限制
 - [ ] 在线场景库 API
 
-## Phase 3：粒子系统 + 天体物理 ⏳（后续）
+## Phase 3：粒子系统 + 天体物理 ⏳
 
 - [ ] 粒子基础 + SPH 流体
 - [ ] 布料仿真
-- [ ] N体引力 + 轨道力学
+- [ ] N 体引力 + 轨道力学（用 `Vec3` / `World3D`，不改造 `Vec2`）
 
-## Phase 4：电磁学 + 热力学 + 3D ⏳（后续）
+## Phase 4：电磁学 + 热力学 + 3D ⏳
 
 - [ ] 静电场 + 磁场 + 电路
 - [ ] 热传导 + 气体定律
-- [ ] OpenGL 3D 视口
+- [ ] 3D 视口（惯量张量 + 四元数）
 
 ---
 
@@ -83,12 +104,13 @@
 | 原则 | 说明 |
 |------|------|
 | World → Body → Force → Solver | 四层核心抽象 |
-| PhysicsObject | 统一返回类型（对标 MathObject） |
-| @register + dispatch | 函数注册调度模式 |
-| FUNC_MAP | UI 模式名 → (module, action) 唯一真源 |
-| QThread 后台计算 | 对标 ComputeWorker 模式 |
-| self_test() | 每个模块独立自测 |
+| JSON 信封 | `{isError, value}`，与数学引擎逐字一致 |
+| 注册表模式 | `register_function` + 无外部引用的全局注册器 |
+| `/WHOLEARCHIVE` | 静态库注册器不被丢弃的唯一保险 |
+| 快照式返回 | 前端每帧拿全量状态，不用增量重放 |
+| 确定性 | 同一 dt 序列 ⇒ 逐位相同轨迹 |
+| sources.txt | 源文件清单单一真源，两条构建路径共用 |
 
 ---
 
-> 最后更新: 2026-07-22
+> 最后更新: 2026-10-06（技术栈迁移后重写）

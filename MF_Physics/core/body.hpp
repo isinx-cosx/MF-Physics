@@ -1,0 +1,183 @@
+// body.hpp — 刚体数据模型（仅头文件）。
+//
+// 一个关键设计：**不存 inv_mass / inv_inertia，只在需要时算**。
+//
+// 存 `2.0` 与 `0.5` 各一份、每处赋值都同步，是这类代码最常见的 bug 源：
+// 某条路径改了质量忘了改倒数，于是碰撞响应"看起来很对但能量不守恒"，
+// 而错误现场在几百行之外。这里让质量成为唯一真值。
+//
+// 同理，惯量不存，由 `mass × 形状的比惯量` 现算。静态/运动学刚体
+// 的逆质量恒为 0（不可推动），不需要用"无穷大质量"这种数值手段表达。
+
+#pragma once
+
+#include "material.hpp"
+#include "vec.hpp"
+
+#include <cmath>
+
+namespace mf {
+
+enum class ShapeKind { Circle = 0, Box = 1 };
+enum class BodyKind { Dynamic = 0, Static = 1, Kinematic = 2 };
+
+/** 形状。只放几何，不带材质。 */
+struct Shape {
+    ShapeKind kind = ShapeKind::Circle;
+
+    double radius = 0.5;   ///< Circle
+    double half_w = 0.5;   ///< Box 半宽
+    double half_h = 0.5;   ///< Box 半高
+
+    /** 面积（二维"体积"）。质量 = 密度 × 面积 × 厚度(默认 1)。 */
+    double area() const {
+        return kind == ShapeKind::Circle ? kPi * radius * radius
+                                         : 4.0 * half_w * half_h;
+    }
+
+    /**
+     * 绕质心的转动惯量 / 质量。
+     *   圆盘（实心）: I = ½ m r²
+     *   矩形       : I = m (a² + b²) / 12，a = 2·half_w，b = 2·half_h
+     *                       = m (half_w² + half_h²) / 3
+     */
+    double inertia_per_mass() const {
+        if (kind == ShapeKind::Circle) return 0.5 * radius * radius;
+        return (half_w * half_w + half_h * half_h) / 3.0;
+    }
+
+    /** 用于宽相位剔除的外接圆半径。 */
+    double bounding_radius() const {
+        if (kind == ShapeKind::Circle) return radius;
+        return std::sqrt(half_w * half_w + half_h * half_h);
+    }
+};
+
+struct Body {
+    int id = 0;
+    BodyKind kind = BodyKind::Dynamic;
+    Shape shape;
+    Material material;
+
+    Vec2 position;
+    Vec2 velocity;
+
+    double angle = 0.0;            ///< 弧度
+    double angular_velocity = 0.0; ///< 弧度/秒
+
+    /** 本帧累积的外力/力矩。step 结束时清零 —— 力不是状态，是当帧的输入。 */
+    Vec2 force;
+    double torque = 0.0;
+
+    double mass = 1.0;   ///< kg。仅 Dynamic 有意义。
+    bool sleeping = false;
+
+    // ── 派生量（现算，不存）────────────────────────────────────────────────
+
+    bool is_dynamic() const { return kind == BodyKind::Dynamic; }
+
+    /** 逆质量。非动态刚体恒为 0，即"推不动"。 */
+    double inv_mass() const {
+        if (kind != BodyKind::Dynamic || !(mass > 0.0)) return 0.0;
+        return 1.0 / mass;
+    }
+
+    /** 绕质心转动惯量。 */
+    double inertia() const { return mass * shape.inertia_per_mass(); }
+
+    /** 逆转动惯量。非动态刚体恒为 0。 */
+    double inv_inertia() const {
+        if (kind != BodyKind::Dynamic) return 0.0;
+        const double I = inertia();
+        return I > 0.0 ? 1.0 / I : 0.0;
+    }
+
+    double bounding_radius() const { return shape.bounding_radius(); }
+
+    // ── 构造 ───────────────────────────────────────────────────────────────
+
+    static Body make_circle(double radius, double mass, Vec2 pos = {}) {
+        Body b;
+        b.kind = BodyKind::Dynamic;
+        b.shape.kind = ShapeKind::Circle;
+        b.shape.radius = radius;
+        b.mass = mass;
+        b.position = pos;
+        return b;
+    }
+
+    static Body make_box(double width, double height, double mass, Vec2 pos = {},
+                         double angle = 0.0) {
+        Body b;
+        b.kind = BodyKind::Dynamic;
+        b.shape.kind = ShapeKind::Box;
+        b.shape.half_w = width * 0.5;
+        b.shape.half_h = height * 0.5;
+        b.mass = mass;
+        b.position = pos;
+        b.angle = angle;
+        return b;
+    }
+
+    static Body make_static_box(double width, double height, Vec2 pos = {}) {
+        Body b = make_box(width, height, 0.0, pos);
+        b.kind = BodyKind::Static;
+        return b;
+    }
+
+    // ── 力的施加 ───────────────────────────────────────────────────────────
+
+    void apply_force(const Vec2& f) { force += f; }
+
+    /** 在世界坐标点 point 处施加力 f：除平移外还产生力矩 τ = r × F。 */
+    void apply_force_at(const Vec2& f, const Vec2& world_point) {
+        force += f;
+        torque += cross(world_point - position, f);
+    }
+
+    void apply_torque(double t) { torque += t; }
+
+    /** 冲量：瞬时改变速度，不经过积分。 */
+    void apply_impulse(const Vec2& j) {
+        velocity += j * inv_mass();
+    }
+
+    void apply_impulse_at(const Vec2& j, const Vec2& world_point) {
+        velocity += j * inv_mass();
+        angular_velocity += cross(world_point - position, j) * inv_inertia();
+    }
+
+    void clear_accumulators() {
+        force = Vec2{};
+        torque = 0.0;
+    }
+
+    // ── 诊断量（能量与动量守恒的自检依据）────────────────────────────────
+
+    double speed() const { return length(velocity); }
+
+    double kinetic_energy() const {
+        return 0.5 * mass * length_sq(velocity) +
+               0.5 * inertia() * angular_velocity * angular_velocity;
+    }
+
+    Vec2 momentum() const { return velocity * mass; }
+
+    /** 世界坐标点 local 随刚体转到的位置。 */
+    Vec2 to_world(const Vec2& local) const {
+        return position + rotate(local, angle);
+    }
+
+    /** 世界坐标点转到刚体局部坐标。 */
+    Vec2 to_local(const Vec2& world) const {
+        return rotate(world - position, -angle);
+    }
+
+    /** 全部状态是否为有限数。用于在 step 后立即发现数值爆炸。 */
+    bool state_finite() const {
+        return is_finite(position) && is_finite(velocity) &&
+               std::isfinite(angle) && std::isfinite(angular_velocity);
+    }
+};
+
+}  // namespace mf

@@ -1,0 +1,281 @@
+# Multifunctional-Physics — 架构设计
+
+> 技术栈：**C++17 物理引擎** · **Rust + Tauri v2 宿主** · **Vue 3 + TypeScript 界面**
+>
+> 本文是唯一真源。凡与 `task_plan.md` / `findings.md` 冲突，以本文为准
+> （那两份文件记录的是已废弃的 Python/PySide6 方案）。
+
+---
+
+## 0. 与 MF-Mathematics 的关系
+
+同族产品，**同一套三层骨架**：
+
+| 层 | MF-Mathematics | Multifunctional-Physics |
+|---|---|---|
+| 引擎 | `MF_Mathematics/` → `mf_mathematics.dll` | `MF_Physics/` → `mf_physics.dll` |
+| 宿主 | `MFMath.Host.Rust/` | `MF_Physics.Host.Rust/` |
+| 前端 | `MF_UI/MFMath.UI.Vue/` | `MF_UI/MFPhysics.UI.Vue/` |
+
+**相同**：C ABI 形状、注册表模式、JSON 信封、Rust FFI 加载方式、Tauri 配置形状。
+**不同**：物理引擎有**状态**（World 跨调用存活），数学引擎是纯函数。
+这条差异决定了 §5 与 §7。
+
+---
+
+## 1. 三层职责边界
+
+| 层 | 负责 | 绝对不做 |
+|---|---|---|
+| C++ 引擎 | 物理积分、碰撞检测、求力、约束求解、时间推进 | 不碰 UI、不碰文件、不碰网络 |
+| Rust 宿主 | 加载 DLL、同步/异步桥、日志、窗口、文件对话框、更新 | 不做任何物理计算 |
+| TS 前端 | 参数构造、绘图、交互、视图状态 | 不做物理计算、不持有真值 |
+
+真值只有一个：**C++ 引擎里的 World**。前端画的每一帧都是引擎状态的投影。
+
+---
+
+## 2. C++ 引擎（`MF_Physics/`）
+
+### 2.1 两个 C ABI
+
+`api.h` 是**唯一导出面**，与数学引擎保持同一形状：
+
+```c
+// 注册表里是否存在该 action
+bool function_exists(const char* name);
+
+// 以 JSON 调用；返回写入字节数（不含 '\0'），缓冲区不足或参数非法返回 -1
+int physics_call(const char* name, const char* args_json,
+                 char* out_buffer, int out_size);
+```
+
+`mf_export.h` 与数学引擎逐字相同：只有定义 `MF_BUILD_DLL` 的目标才 `dllexport`。
+域内头文件**一律不用** `MF_API`，于是导出面恰好这两个符号，
+内部签名可以自由重构而不牵动 ABI。
+
+### 2.2 JSON 信封
+
+与数学引擎逐字一致，前端与 Rust 层因此可以共用同一套解析代码：
+
+| 情形 | `isError` | `value` |
+|---|---|---|
+| 正常 | `false` | 数字 / 数组 / 对象 |
+| 未实现 | `false` | 字符串 `"未实现"` |
+| 参数缺失/类型不符/解析失败 | `true` | 中文原因 |
+| action 不存在 | `true` | `"未找到函数: <name>"` |
+
+`isError:false` ≠ 结果可用：`"未实现"` 也是 `isError:false`。
+
+### 2.3 注册表
+
+`registry.{hpp,cpp}`：`unordered_map<string, Handler>`，Meyers 单例，
+handler 签名 `std::function<std::string(const std::string&)>`。
+
+每个 `*_api.cpp` 末尾放一个无外部引用的全局注册器：
+
+```cpp
+namespace {
+struct Registrar {
+    Registrar() { mf::register_module_xxx(); }
+};
+const Registrar g_xxx_registrar;
+}  // namespace
+```
+
+**CMake 必须 `/WHOLEARCHIVE` 静态库**，否则这些 .obj 被链接器丢弃，
+DLL 照常加载、`function_exists` 照常可调，但每个 action 都返回
+"未找到函数" —— 而且是**静默失效**。守门测试：`list_functions` 的 `count`
+必须等于编译期登记数。
+
+### 2.4 目录分层
+
+```
+MF_Physics/
+├── CMakeLists.txt
+├── mf_export.h          DLL 导出宏
+├── api.h / api.cpp      两个 C ABI（唯一 dllexport 目标）
+├── registry.hpp/.cpp    注册表
+├── json.hpp             无依赖 JSON（复用数学工程同一份）
+├── core/
+│   ├── vec.hpp          Vec2 / Vec3 / Mat3 / Quat（自研，无外部依赖）
+│   ├── body.hpp/.cpp    Body：质量、惯量、位姿、速度、睡眠标志
+│   ├── material.hpp/.cpp 材质：密度、摩擦、恢复系数
+│   ├── world.hpp/.cpp   World：容器、step()、状态快照/回滚
+│   └── integrator.hpp/.cpp Euler / SemiImplicit / Verlet / RK4
+├── force/               gravity spring drag buoyancy field
+├── collision/           aabb circle sat gjk impulse
+├── mechanics/           刚体动力学 API 适配层
+├── celestial/           N 体（Phase 3）
+├── electromagnetism/    Phase 4
+├── thermodynamics/      Phase 4
+└── tests/               C++ 契约测试
+```
+
+**Phase 1–3 零外部依赖**：不引 Eigen、不引 Bullet。理由同 `findings.md` ADR-2
+（教育透明性），但改为 C++ 后性能足够，不再需要 Numba 兜底。
+Phase 4 若真需要大规模线性代数，再引 Eigen 或委托数学引擎。
+
+### 2.5 数值内核约定
+
+- 全部用 `double`，不用 `float`。
+- 固定步长：引擎接受 `dt`，**不信任**调用方传上来的墙钟时间。
+- `step` 内部按 `sub_steps` 细分，累加器留余量，保证同一输入序列得到逐位相同结果。
+- 位置单位一律 **米 / 千克 / 秒**，角度一律**弧度**（`degrees` 只在 UI 层转换）。
+
+---
+
+## 3. Rust 宿主（`MF_Physics.Host.Rust/`）
+
+Tauri v2 + WebView2。`src/engine.rs` 与数学工程**只差一个文件名和两个符号名**：
+
+```rust
+const BUF_SIZES: [usize; 3] = [4 << 20, 16 << 20, 64 << 20];
+type FnExists = unsafe extern "C" fn(*const c_char) -> bool;
+type FnCall   = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_char, c_int) -> c_int;
+```
+
+| 文件 | 职责 |
+|---|---|
+| `main.rs` | Tauri 启动、窗口、WebView2 注入 |
+| `engine.rs` | DLL 加载 + 分级缓冲 + `call_json` |
+| `hostobject.rs` | `AddHostObjectToScript` 同步桥，前端 `window.chrome.webview.hostObjects.sync.mf` |
+| `handlers.rs` | `Dispatch(name, argsJson)` / `DispatchJob(...)` |
+| `logging.rs` | 滚动日志，UTF-8 |
+
+同步调用会占住渲染进程主线程 —— 正是 `DispatchJob` 异步通道存在的理由。
+物理仿真按帧推进，**每帧一次 `Dispatch`**，单次开销远低于一次 `rk4` 网格计算，
+故帧循环走同步通道；只有"长时间离线仿真 / 参数扫描"才走异步。
+
+---
+
+## 4. 前端（`MF_UI/MFPhysics.UI.Vue/`）
+
+Vue 3.5 + Vite 6 + TS 5.9，**不做 React 混装**（数学工程混装是因为绘图页历史包袱，
+新项目没有这个包袱）。
+
+| 目录 | 内容 |
+|---|---|
+| `src/lib/bridge.ts` | `hostObjects.sync.mf` 取值 + `engineCall` + 异常包成 `{isError:true}` |
+| `src/lib/engine/engineMap.ts` | 中文模式名 → `{fn, module, args}`，**唯一真源** |
+| `src/lib/engine/calcArgs.ts` | 文本 → JSON 参数转换 |
+| `src/components/Viewport2D.vue` | Canvas 2D 绘制 + 相机变换 + 拾取 |
+| `src/components/Timeline.vue` | 播放/暂停/单步/倍速 |
+| `src/components/PropertyPanel.vue` | 选中物体的质量/速度/材质 |
+| `src/views/` | 各学科页 |
+
+`vite.config.ts` 必须 `base: "./"`，否则虚拟主机加载 `dist` 时资源 404。
+
+**2D 渲染选 Canvas 而非 SVG**：每帧全量重绘，SVG 的节点 diff 在高物体数下会崩。
+相机变换与数学工程的 `Camera2D` 同一套：`world → screen` 走
+`scale` + `translate`，`y` 轴翻转。
+
+---
+
+## 5. 数据流（一次帧推进）
+
+```
+用户拖动参数
+   ↓
+PropertyPanel 更新本地视图状态
+   ↓
+bridge.engineCall("world_set_body", {...})      // 只传改动
+   ↓  (chrome.webview.hostObjects.sync.mf.Dispatch)
+Rust handlers::Dispatch
+   ↓  (engine.rs call_json，4 MB 缓冲，不足则升级)
+physics_call("world_set_body", argsJson, buf, size)
+   ↓  (registry::dispatch)
+C++ handler → World 里的 Body 被改写
+   ↓  返回 {"isError":false,"value":{"ok":true}}
+────────────────────────────────────────────────
+每帧：
+bridge.engineCall("world_step", {"dt":0.016})
+   ↓
+C++ World::step()  → 返回 {"bodies":[{id,x,y,vx,vy,angle},...]}
+   ↓
+Viewport2D 用这份数组重绘（不缓存物理量）
+```
+
+**引擎返回的是全量快照而不是增量**：物理系统的增量在数值上不稳定，
+用增量重放会累积漂移；快照每帧覆盖，前端永远与引擎一致。
+
+---
+
+## 6. 与数学引擎的分工
+
+`mf_mathematics.dll`（424 个 action）**运行时动态加载**，不建立链接期依赖：
+
+```cpp
+// MF_Physics/math_bridge.cpp
+HMODULE h = LoadLibraryW(L"mf_mathematics.dll");   // 与 mf_physics.dll 同目录
+auto call = (MathCall)GetProcAddress(h, "math_call");
+// 拿不到就返回 nullptr，调用方降级到内置实现
+```
+
+| 场景 | 谁算 | 理由 |
+|---|---|---|
+| 每帧积分（位置/速度） | **C++ 自研积分器** | 每帧调用 DLL 的 JSON 往返开销不可接受 |
+| 碰撞检测/冲量求解 | **C++** | 纯几何，无符号运算 |
+| 解析式求导（力的导数、能量梯度） | **数学引擎** `diff_at` / `diff` | 符号能力 |
+| 数值积分（功、通量、面积） | **数学引擎** `integrate_numeric` / `simpson_rule` | 已验证 |
+| 解约束方程 / 求平衡点 | **数学引擎** `solve_sym` / `solve_quadratic` | 符号能力 |
+| 惯量张量特征值 | **数学引擎** `eigenvalues` | 自研不划算 |
+| 曲线拟合（实验数据） | **数学引擎** `least_squares_fit` | 已验证 |
+
+**降级契约**：数学引擎缺失时，`math_bridge` 返回 `nullptr`，
+相关 action 返回 `{"isError":true,"value":"数学引擎不可用：<原因>"}`，
+**不得静默返回 0**。仿真主循环不依赖数学引擎，缺它也能跑。
+
+---
+
+## 7. 帧循环与确定性
+
+- `dt` 由前端给出（默认 `0.016`），引擎按 `sub_steps` 细分。
+- 引擎内部用 `long long step_index` 计数，`state_at(step_index)` 可回放。
+- 同一 `dt` 序列 + 同一初始状态 ⇒ 逐位相同轨迹。这是可复现的前提，
+  也是"研究精度"定位的技术基础。
+- 前端**不允许**用自己的 `requestAnimationFrame` 时间去驱动物理，
+  只用它决定"什么时候发下一次 `world_step`"。
+
+---
+
+## 8. 构建链
+
+```powershell
+# ① 引擎
+cmake -S MF_Physics -B MF_Physics/build -G "Visual Studio 17 2022" -A x64
+cmake --build MF_Physics/build --config Release
+#   → MF_Physics/build/bin/mf_physics.dll
+
+# ② 前端
+cd MF_UI/MFPhysics.UI.Vue
+npm ci
+npm run build          # → dist/
+
+# ③ 宿主（把 ① 的 dll 拷到 exe 同目录）
+cd MF_Physics.Host.Rust
+cargo build --release
+```
+
+`tauri.conf.json` 的 `frontendDist` 指向 `../MF_UI/MFPhysics.UI.Vue/dist`，
+`decorations: false` + `create: false`（窗口由 `main.rs` 自己建，与数学工程一致）。
+
+---
+
+## 9. Phase 映射
+
+| Phase | 内容 | 状态 |
+|---|---|---|
+| 1.1 | 三层骨架 + 两个 C ABI + 注册表 + CMake | ⏳ |
+| 1.2 | core：vec/body/material/world/integrator | ⏳ |
+| 1.3 | force：gravity/spring/drag/buoyancy/field | ⏳ |
+| 1.4 | collision：aabb/circle/sat/impulse | ⏳ |
+| 1.5 | Rust 宿主 + 前端视口 + 时间轴 | ⏳ |
+| 1.6 | 五个预置场景 + 端到端验证 | ⏳ |
+| 2 | 用户系统 + 网站集成 | ⏳ |
+| 3 | 粒子 / SPH / 布料 / N 体 | ⏳ |
+| 4 | 电磁 / 热力学 / 3D | ⏳ |
+
+---
+
+> 最后更新: 2026-10-06 · 技术栈由 Python/PySide6 迁移至 C++/Rust/TS
