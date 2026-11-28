@@ -743,10 +743,15 @@ function hitTest(
   for (let i = bodies.length - 1; i >= 0; i--) {
     const b = bodies[i];
     const p = worldToScreen(b.x, b.y, size, ppm, center);
+    // 拾取半径按**形状**取：圆用 radius，盒与三角形都用外接圆半径 hypot(hw,hh)
+    // （三角形的三个顶点到中心的最大距离正好也是它）。
+    // 早先这里对"非盒"一律用 radius，而三角形从不设置 radius，
+    // 于是拾取半径恒为 0.5 m —— 大三角形只有正中一小块能点中，
+    // 表现出来的现象就是"三角形拖不动"。
     const r =
-      b.shape === "box"
-        ? Math.hypot(b.halfW ?? 0.5, b.halfH ?? 0.5) * ppm
-        : (b.radius ?? 0.5) * ppm;
+      b.shape === "circle"
+        ? (b.radius ?? 0.5) * ppm
+        : Math.hypot(b.halfW ?? 0.5, b.halfH ?? 0.5) * ppm;
     const tol = Math.max(r, 9);
     if (Math.hypot(px - p.x, py - p.y) <= tol) return b.id;
   }

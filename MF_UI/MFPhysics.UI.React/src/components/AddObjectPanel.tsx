@@ -23,8 +23,10 @@ export type BodySpec = {
   radius: number;
   width: number;
   height: number;
-  /** 倾角（度）。斜块用，方块也允许（会得到一个歪着的方块）。 */
+  /** 倾角（度）。方块用：整体旋转角。 */
   angleDeg: number;
+  /** 三角形专用：底边与斜边的**夹角**（度）。高度由 底宽×tan(夹角) 推出。 */
+  triAngleDeg: number;
   mass: number;
   material: string;
   muS: number;
@@ -40,6 +42,7 @@ export const DEFAULT_SPEC: BodySpec = {
   width: 6,
   height: 0.4,
   angleDeg: 30,
+  triAngleDeg: 30,
   mass: 1.5,
   material: "rubber",
   muS: 0.6,
@@ -55,9 +58,15 @@ export function specForShape(prev: BodySpec, shape: BodyShape): BodySpec {
     case "box":
       return { ...prev, shape, width: 1.2, height: 1.2, angleDeg: 0, mass: 4, isStatic: false };
     case "triangle":
-      // 直角三角形原语（不是"斜块"预设）：想当斜面就自己定尺寸 + 勾固定
-      return { ...prev, shape, width: 4, height: 3, angleDeg: 0, mass: 1, isStatic: false };
+      // 三角形原语：底宽 + **夹角**（不是"斜块"预设）。想当斜面就勾固定。
+      return { ...prev, shape, width: 4, triAngleDeg: 30, angleDeg: 0, mass: 1, isStatic: false };
   }
+}
+
+/** 三角形的实际高度：由底宽与夹角推出。夹紧到 (0.1°, 85°) 避免 tan 爆掉。 */
+export function triangleHeight(spec: BodySpec): number {
+  const deg = Math.min(Math.max(spec.triAngleDeg, 0.1), 85);
+  return spec.width * Math.tan((deg * Math.PI) / 180);
 }
 
 /**
@@ -70,7 +79,7 @@ export function defaultPlacement(spec: BodySpec, ground: GroundInfo): { x: numbe
   const gy = ground.enabled ? ground.y : 0;
   if (spec.shape === "triangle") {
     // 三角形底边在局部 y=-half_h，中心抬高 height/2 就让它底面贴地
-    return { x: 0, y: gy + spec.height / 2 };
+    return { x: 0, y: gy + triangleHeight(spec) / 2 };
   }
   if (spec.shape === "box") {
     return { x: 0, y: gy + spec.height / 2 + 2.5 };
@@ -92,14 +101,15 @@ export function specToArgs(spec: BodySpec, x: number, y: number): Record<string,
   if (spec.shape === "circle") {
     return { ...base, shape: "circle", x, y, radius: spec.radius };
   }
-  // 立方块是 box，斜块是**三角形**（直角在左下，斜边即斜面）
+  // 立方块是 box，三角形是 triangle。
+  // 三角形的高度由**底宽 × tan(夹角)** 推出，用户只填夹角，不用反算高度。
   return {
     ...base,
     shape: spec.shape === "triangle" ? "triangle" : "box",
     x,
     y,
     width: spec.width,
-    height: spec.height,
+    height: spec.shape === "triangle" ? triangleHeight(spec) : spec.height,
     angle: rad,
   };
 }
@@ -124,10 +134,7 @@ export default function AddObjectPanel({
 
   // 斜块的倾角由**宽高比**决定（三角形斜边），不是 angleDeg；
   // 方块才用 angleDeg。判据必须按同一个角算，否则临界角提示是错的。
-  const slopeDeg =
-    spec.shape === "triangle"
-      ? (Math.atan2(spec.height, spec.width) * 180) / Math.PI
-      : spec.angleDeg;
+  const slopeDeg = spec.shape === "triangle" ? spec.triAngleDeg : spec.angleDeg;
   const tanLimit = Math.tan((slopeDeg * Math.PI) / 180);
 
   return (
@@ -168,6 +175,26 @@ export default function AddObjectPanel({
                     onChange={(v) => set("radius", v)}
                   />
                 </Field>
+              ) : spec.shape === "triangle" ? (
+                <>
+                  <Field label="底宽 (m)">
+                    <NumberInput
+                      value={spec.width}
+                      min={0.2}
+                      step={0.2}
+                      onChange={(v) => set("width", v)}
+                    />
+                  </Field>
+                  <Field label="夹角 (°)">
+                    <NumberInput
+                      value={spec.triAngleDeg}
+                      min={1}
+                      max={85}
+                      step={1}
+                      onChange={(v) => set("triAngleDeg", v)}
+                    />
+                  </Field>
+                </>
               ) : (
                 <>
                   <Field label="宽 (m)">
