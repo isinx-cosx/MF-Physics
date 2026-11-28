@@ -35,6 +35,9 @@ struct Contact {
      * 冲量在接触点 → 同时产生力矩 r × J，这才是球会滚、盒子会翻的根源。
      */
     Vec2 point;
+    /** 第二接触点（仅多边形-多边形可能有；count 表示实际有几个）。 */
+    Vec2 point2 = Vec2{0.0, 0.0};
+    int count = 1;
 };
 
 /** 圆-圆窄相位。重叠时返回 true。 */
@@ -228,9 +231,15 @@ inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
     // 实测表现为滑块在斜面上越滑越快（能量凭空增加），甚至被甩离斜面。
     // 取同一面上所有深度顶点的质心后，贴面接触的作用点回到面心，力矩自然抵消；
     // 而真正"角先着地"的情况只有一个顶点满足条件，力矩依然存在，照样会翻。
-    const double tol = std::fmax(out.penetration, 1e-3);
-
-    // 各自最深的那一个顶点（仅作为兜底用）
+    // ── 生成 1–2 个接触点（沿切向的接触区间两端）────────────────────────
+    //
+    // 只给一个点的话，贴面接触（平板压平板）的全部冲量都落在一点，
+    // 摩擦产生的力矩没有对应的法向反力矩去平衡 —— 实测表现就是
+    // 堆叠会慢慢歪、最后倒掉。取两物体在**切向**投影区间的重叠段，
+    // 两端各放一个接触点，法向位置取两个接触面的中点，
+    // 这就是一个最小可用的接触流形（manifold）。
+    //
+    // 角先着地时切向重叠段很短 → 自动退化成单点，该翻照样翻。
     Vec2 pa = va[0];
     Vec2 pb = vb[0];
     double best_a = dot(va[0], out.normal);
@@ -249,27 +258,37 @@ inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
             pb = vb[i];
         }
     }
+    (void)pa;
+    (void)pb;
 
-    Vec2 sa{0.0, 0.0};
-    int ca = 0;
+    const Vec2 t_axis{-out.normal.y, out.normal.x};
+
+    double a_lo = 1e300, a_hi = -1e300;
     for (int i = 0; i < na; ++i) {
-        if (dot(va[i], out.normal) >= best_a - tol) {
-            sa += va[i];
-            ++ca;
-        }
+        const double p = dot(va[i], t_axis);
+        a_lo = std::fmin(a_lo, p);
+        a_hi = std::fmax(a_hi, p);
     }
-    Vec2 sb{0.0, 0.0};
-    int cb = 0;
+    double b_lo = 1e300, b_hi = -1e300;
     for (int i = 0; i < nb; ++i) {
-        if (dot(vb[i], out.normal) <= best_b + tol) {
-            sb += vb[i];
-            ++cb;
-        }
+        const double p = dot(vb[i], t_axis);
+        b_lo = std::fmin(b_lo, p);
+        b_hi = std::fmax(b_hi, p);
     }
-    if (ca == 0 || cb == 0) {
-        out.point = (pa + pb) * 0.5;
+
+    const double lo = std::fmax(a_lo, b_lo);
+    const double hi = std::fmin(a_hi, b_hi);
+    const double n_coord = 0.5 * (best_a + best_b);  // 两个接触面的中点
+
+    if (hi - lo > 1e-3) {
+        out.count = 2;
+        out.point = t_axis * lo + out.normal * n_coord;
+        out.point2 = t_axis * hi + out.normal * n_coord;
     } else {
-        out.point = (sa * (1.0 / ca) + sb * (1.0 / cb)) * 0.5;
+        out.count = 1;
+        const double mid = 0.5 * (lo + hi);
+        out.point = t_axis * mid + out.normal * n_coord;
+        out.point2 = out.point;
     }
     return true;
 }
@@ -321,24 +340,36 @@ inline void apply_contact_impulse(Body& a, Body& b, const Vec2& J, const Vec2& r
 }
 
 /**
- * 求解一次接触。
+ * 滚动阻力：与角速度反向的力矩 M = μr·N·R。
  *
- * 三步：
- *   ① **位置分离**（按逆质量加权）—— 保证下一帧不再重叠；
- *      转动**不做**位置修正，否则物体会凭空转起来；
- *   ② **法向冲量**：用接触点的相对速度，等效质量里含转动惯量；
- *   ③ **切向摩擦冲量**：同样施加在接触点 → 产生力矩。
- *
- * 为什么必须用接触点速度而不是质心速度：滚动就是"底部点速度为零"。
- * 只用质心速度的话，摩擦永远算不对，球只会滑不会滚。
- *
- * 等效质量的分母：
- *   k = 1/mA + 1/mB + (rA×n)²/IA + (rB×n)²/IB
- * 少了转动项，冲量就会偏大，滚动时明显过冲。
- *
- * 冲量同时累加进 `contact_impulse`，供受力分析显示（平均力 = J / dt）。
+ * 纯滚动的理想刚体没有任何能量损失，球会永远滚下去 —— 与直觉不符。
+ * 真实原因是接触区变形，产生一个阻滞力矩。这里以冲量形式施加，
+ * 并**限制到不把角速度反号**（阻力只能做负功，不能把球倒着拧回去）。
  */
-inline void resolve_contact(Body& a, Body& b, const Contact& c) {
+inline void apply_rolling_resistance(Body& body, double normal_impulse) {
+    if (body.shape.kind != ShapeKind::Circle) return;
+    const double mu_r = body.material.rolling_resistance;
+    const double w = body.angular_velocity;
+    if (mu_r <= 0.0 || std::fabs(w) < 1e-9) return;
+    const double inertia = body.inertia();
+    if (inertia <= 0.0) return;
+
+    const double dw = mu_r * normal_impulse * body.shape.radius / inertia;
+    const double mag = std::fmin(std::fabs(w), dw);
+    body.angular_velocity -= (w > 0.0 ? mag : -mag);
+}
+
+/**
+ * 求解一次接触（可能含 1–2 个接触点）。
+ *
+ * @param correct_position 只有**第一遍**解算该置 true。多遍迭代时位置修正
+ *        重复施加会把物体弹开，表现为堆叠整体抖动。
+ *
+ * 每个接触点独立解算法向与摩擦冲量；两个点各有一份冲量，
+ * 它们的力矩方向相反，贴面接触时自然抵消 —— 这正是堆叠能稳住的原因。
+ */
+inline void resolve_contact(Body& a, Body& b, const Contact& c,
+                            bool correct_position = true) {
     const double wA = a.inv_mass();
     const double wB = b.inv_mass();
     const double iA = a.inv_inertia();
@@ -347,52 +378,19 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c) {
     if (wsum <= 0.0 && iA + iB <= 0.0) return;  // 两个都推不动也转不动
 
     const Vec2 n = c.normal;
-    const Vec2 rA = c.point - a.position;
-    const Vec2 rB = c.point - b.position;
 
-    // ① 位置分离
-    if (wsum > 0.0) {
+    // ① 位置分离（整次接触只做一次）
+    if (correct_position && wsum > 0.0) {
         const double corr = c.penetration / wsum;
         a.position -= n * (corr * wA);
         b.position += n * (corr * wB);
     }
 
-    // ② 法向冲量
-    double jn = 0.0;
-    {
-        const Vec2 rv = point_velocity(b, rB) - point_velocity(a, rA);
-        const double vn = dot(rv, n);
-        if (vn > 0.0) return;  // 已经在分离，不要额外加冲量（否则会"粘"住弹开）
-
-        const double rnA = cross(rA, n);
-        const double rnB = cross(rB, n);
-        const double kn = wsum + iA * rnA * rnA + iB * rnB * rnB;
-        if (kn <= 0.0) return;
-
-        // 恢复系数取两者较小值：一个不弹的球碰一个弹的球，整体不该更弹
-        const double e = std::fmin(a.material.restitution, b.material.restitution);
-        jn = -(1.0 + e) * vn / kn;
-        apply_contact_impulse(a, b, n * jn, rA, rB);
-    }
-
-    // ③ 切向摩擦：静摩擦优先，超限才转动摩擦
-    //    重新取相对速度 —— 法向冲量刚改过它，用旧值会重复计入
-    const Vec2 rv = point_velocity(b, rB) - point_velocity(a, rA);
-    const Vec2 tangent_vec = rv - n * dot(rv, n);
-    const double tl = length(tangent_vec);
-    if (tl <= 1e-9) return;
-
-    const Vec2 t = tangent_vec / tl;
-    const double rtA = cross(rA, t);
-    const double rtB = cross(rB, t);
-    const double kt = wsum + iA * rtA * rtA + iB * rtB * rtB;
-    if (kt <= 0.0) return;
-
-    const double need = -dot(rv, t) / kt;
+    // 恢复系数取两者较小值：一个不弹的球碰一个弹的球，整体不该更弹
+    const double e = std::fmin(a.material.restitution, b.material.restitution);
 
     // 接触面系数的合成规则：
     //   · 对手是**静态景物**（地面/斜面/墙）→ 直接用动态物体自己的系数。
-    //     景物没有"材质"可言，用户给物体设的 μ 就该是它实际受到的 μ。
     //   · 两个**动态**物体相碰 → 几何平均：冰面碰橡胶，
     //     接触面既不是纯冰也不是纯橡胶。
     const bool a_static = wA <= 0.0;
@@ -412,8 +410,48 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c) {
             std::sqrt(std::fmax(0.0, a.material.friction_kinetic * b.material.friction_kinetic));
     }
 
-    const double jt = friction_impulse(need, jn, mu_s, mu_k);
-    apply_contact_impulse(a, b, t * jt, rA, rB);
+    // ② 逐接触点求解
+    for (int k = 0; k < c.count; ++k) {
+        const Vec2 p = (k == 0) ? c.point : c.point2;
+        const Vec2 rA = p - a.position;
+        const Vec2 rB = p - b.position;
+
+        // 法向
+        double jn = 0.0;
+        const Vec2 rv = point_velocity(b, rB) - point_velocity(a, rA);
+        const double vn = dot(rv, n);
+        if (vn < 0.0) {
+            const double rnA = cross(rA, n);
+            const double rnB = cross(rB, n);
+            const double kn = wsum + iA * rnA * rnA + iB * rnB * rnB;
+            if (kn > 0.0) {
+                jn = -(1.0 + e) * vn / kn;
+                apply_contact_impulse(a, b, n * jn, rA, rB);
+            }
+        }
+
+        // 切向摩擦（用更新后的相对速度，避免重复计入法向冲量）
+        const Vec2 rv2 = point_velocity(b, rB) - point_velocity(a, rA);
+        const Vec2 tangent_vec = rv2 - n * dot(rv2, n);
+        const double tl = length(tangent_vec);
+        if (tl > 1e-9) {
+            const Vec2 t = tangent_vec / tl;
+            const double rtA = cross(rA, t);
+            const double rtB = cross(rB, t);
+            const double kt = wsum + iA * rtA * rtA + iB * rtB * rtB;
+            if (kt > 0.0) {
+                const double need = -dot(rv2, t) / kt;
+                const double jt = friction_impulse(need, jn, mu_s, mu_k);
+                apply_contact_impulse(a, b, t * jt, rA, rB);
+            }
+        }
+
+        // 滚动阻力（只对圆有意义）
+        if (jn > 0.0) {
+            apply_rolling_resistance(a, jn);
+            apply_rolling_resistance(b, jn);
+        }
+    }
 }
 
 }  // namespace mf

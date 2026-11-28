@@ -151,6 +151,19 @@ export default function PropertyPanel({ body, editable, onClear, onPatch, onDele
           />
         </Row>
 
+        {isCircle && (
+          <Row label="滚动阻力 μr">
+            <NumberInput
+              value={body.rollingResistance ?? 0}
+              min={0}
+              max={0.5}
+              step={0.005}
+              disabled={!editable}
+              onCommit={(v) => onPatch({ rolling_resistance: v })}
+            />
+          </Row>
+        )}
+
         <label className="toggle inline">
           <input
             type="checkbox"

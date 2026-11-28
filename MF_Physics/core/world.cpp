@@ -194,33 +194,44 @@ void World::solve_constraints() {
 
 void World::resolve_collisions() {
     const std::size_t n = bodies_.size();
-    for (std::size_t i = 0; i < n; ++i) {
-        for (std::size_t j = i + 1; j < n; ++j) {
-            Body& A = bodies_[i];
-            Body& B = bodies_[j];
 
-            // 两个都推不动就没必要算
-            if (A.inv_mass() + B.inv_mass() <= 0.0) continue;
+    // 多遍迭代：单遍解算时，一个接触的修正会破坏另一个接触的条件，
+    // 堆叠就会"互相踩"，表现为整堆缓慢下沉或抖动。
+    // 位置修正只在第一遍做（correct = iter == 0），否则每遍都推开一点，
+    // 物体会被弹飞。
+    constexpr int kIterations = 4;
 
-            // 宽相位：外接圆。O(n²) 的代价在这一步被大幅削掉，
-            // 因为绝大多数配对连包围圆都不相交。
-            const double rr = A.bounding_radius() + B.bounding_radius();
-            if (distance_sq(A.position, B.position) > rr * rr) continue;
+    for (int iter = 0; iter < kIterations; ++iter) {
+        const bool correct = (iter == 0);
 
-            Contact c;
-            // 两条通用路径覆盖全部组合：
-            //   圆-圆、圆-多边形（盒/三角）、多边形-多边形（盒/三角 任意配对）
-            if (is_polygon(A) && is_polygon(B)) {
-                if (polygon_polygon(A, B, c)) resolve_contact(A, B, c);
-            } else if (A.shape.kind == ShapeKind::Circle &&
-                       B.shape.kind == ShapeKind::Circle) {
-                if (circle_circle(A, B, c)) resolve_contact(A, B, c);
-            } else if (A.shape.kind == ShapeKind::Circle) {
-                if (circle_polygon(A, B, c)) resolve_contact(A, B, c);
-            } else {
-                // B 是圆、A 是多边形：circle_polygon 的法线约定是"圆→多边形"，
-                // 实参换了位置，解算时也要换回来。
-                if (circle_polygon(B, A, c)) resolve_contact(B, A, c);
+        for (std::size_t i = 0; i < n; ++i) {
+            for (std::size_t j = i + 1; j < n; ++j) {
+                Body& A = bodies_[i];
+                Body& B = bodies_[j];
+
+                // 两个都推不动就没必要算
+                if (A.inv_mass() + B.inv_mass() <= 0.0) continue;
+
+                // 宽相位：外接圆。O(n²) 的代价在这一步被大幅削掉，
+                // 因为绝大多数配对连包围圆都不相交。
+                const double rr = A.bounding_radius() + B.bounding_radius();
+                if (distance_sq(A.position, B.position) > rr * rr) continue;
+
+                Contact c;
+                // 两条通用路径覆盖全部组合：
+                //   圆-圆、圆-多边形（盒/三角）、多边形-多边形（盒/三角 任意配对）
+                if (is_polygon(A) && is_polygon(B)) {
+                    if (polygon_polygon(A, B, c)) resolve_contact(A, B, c, correct);
+                } else if (A.shape.kind == ShapeKind::Circle &&
+                           B.shape.kind == ShapeKind::Circle) {
+                    if (circle_circle(A, B, c)) resolve_contact(A, B, c, correct);
+                } else if (A.shape.kind == ShapeKind::Circle) {
+                    if (circle_polygon(A, B, c)) resolve_contact(A, B, c, correct);
+                } else {
+                    // B 是圆、A 是多边形：circle_polygon 的法线约定是"圆→多边形"，
+                    // 实参换了位置，解算时也要换回来。
+                    if (circle_polygon(B, A, c)) resolve_contact(B, A, c, correct);
+                }
             }
         }
     }
@@ -374,6 +385,9 @@ void World::resolve_ground(Body& b) const {
         const double jt = friction_impulse(need, jn, mu_s, mu_k);
         b.velocity += t * (jt * b.inv_mass());
         b.angular_velocity += b.inv_inertia() * cross(r, t * jt);
+
+        // 滚动阻力：没有它，纯滚动的球会永远滚下去
+        if (jn > 0.0) apply_rolling_resistance(b, jn);
     }
 
     // 静止阈值：不做的话重力每步把物体压进地面一点、法向冲量又弹起一点，

@@ -28,16 +28,28 @@ struct Material {
 
     /// 角阻尼 1/s。
     double angular_damping = 0.0;
+
+    /**
+     * 滚动阻力系数（无因次）。
+     *
+     * 纯滚动时理想刚体不会有任何能量损失，球会永远滚下去 —— 与直觉不符。
+     * 真实原因是接触区发生微小变形，产生一个与角速度相反的力矩
+     * M = μr·N·R。这里按这个式子施加，μr 的典型量级是 0.001–0.05
+     * （钢轮在钢轨上约 0.001，橡胶轮在沥青上约 0.02）。
+     */
+    double rolling_resistance = 0.01;
 };
 
 namespace materials {
 
-inline Material steel() { return {7850.0, 0.55, 0.74, 0.57, 0.02, 0.02}; }
-inline Material rubber() { return {1100.0, 0.80, 1.15, 0.90, 0.05, 0.05}; }
-inline Material ice() { return {917.0, 0.10, 0.10, 0.03, 0.01, 0.01}; }
-inline Material wood() { return {700.0, 0.35, 0.50, 0.30, 0.03, 0.03}; }
-inline Material stone() { return {2700.0, 0.25, 0.65, 0.45, 0.04, 0.04}; }
-inline Material foam() { return {50.0, 0.05, 0.80, 0.60, 0.15, 0.15}; }
+// 字段顺序：density, restitution, friction_static, friction_kinetic,
+//           linear_damping, angular_damping, rolling_resistance
+inline Material steel() { return {7850.0, 0.55, 0.74, 0.57, 0.02, 0.02, 0.001}; }
+inline Material rubber() { return {1100.0, 0.80, 1.15, 0.90, 0.05, 0.05, 0.020}; }
+inline Material ice() { return {917.0, 0.10, 0.10, 0.03, 0.01, 0.01, 0.002}; }
+inline Material wood() { return {700.0, 0.35, 0.50, 0.30, 0.03, 0.03, 0.015}; }
+inline Material stone() { return {2700.0, 0.25, 0.65, 0.45, 0.04, 0.04, 0.030}; }
+inline Material foam() { return {50.0, 0.05, 0.80, 0.60, 0.15, 0.15, 0.050}; }
 
 /** 引擎缺省材质：中性值，避免用户不指定材质时得到极端手感。 */
 inline Material neutral() { return {}; }

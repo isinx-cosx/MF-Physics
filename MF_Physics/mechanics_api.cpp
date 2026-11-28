@@ -96,6 +96,7 @@ Value body_value(const Body& b, const World& w) {
     o.set("restitution", Value(b.material.restitution));
     o.set("frictionStatic", Value(b.material.friction_static));
     o.set("frictionKinetic", Value(b.material.friction_kinetic));
+    o.set("rollingResistance", Value(b.material.rolling_resistance));
     o.set("kind", Value(b.kind == BodyKind::Static     ? "static"
                         : b.kind == BodyKind::Kinematic ? "kinematic"
                                                         : "dynamic"));
@@ -431,6 +432,11 @@ void register_all() {
                     const double f = get_double(args, "friction_kinetic");
                     if (f < 0.0) throw arg_error("friction_kinetic 不能为负");
                     b->material.friction_kinetic = f;
+                }
+                if (args.is_object() && args.has("rolling_resistance")) {
+                    const double r = get_double(args, "rolling_resistance");
+                    if (r < 0.0) throw arg_error("rolling_resistance 不能为负");
+                    b->material.rolling_resistance = r;
                 }
 
                 // ── 固定 / 解除固定 已在函数开头处理 ─────────────────────────

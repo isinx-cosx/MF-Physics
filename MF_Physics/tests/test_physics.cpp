@@ -667,6 +667,54 @@ void test_rolling_and_tumbling() {
     }
 }
 
+// ── ⑫ 堆叠稳定性 + 滚动阻力 ──────────────────────────────────────────────
+void test_stacking_and_rolling_resistance() {
+    // A. 三个方块叠在一起：2 秒后应当还是叠着、没有横向漂移、没有歪倒
+    {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":true,"ground_y":0,)"
+             R"("reset":true})");
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":0.5,"width":1,"height":1,"mass":1,)"
+             R"("material":"wood","restitution":0,"linear_damping":0})");
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":1.55,"width":1,"height":1,"mass":1,)"
+             R"("material":"wood","restitution":0,"linear_damping":0})");
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":2.6,"width":1,"height":1,"mass":1,)"
+             R"("material":"wood","restitution":0,"linear_damping":0})");
+
+        for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
+
+        const Value st = call("world_state", "{}");
+        const Value& top = val(st)["bodies"].at(2);
+        const double x = top["x"].as_double();
+        const double y = top["y"].as_double();
+        const double a = top["angle"].as_double();
+
+        check(std::fabs(x) < 0.25, "叠放顶层不应横向漂移（x=" + std::to_string(x) + "）");
+        check(y > 2.2, "叠放顶层应还在上面（y=" + std::to_string(y) + "）");
+        check(std::fabs(a) < 0.25, "叠放顶层不应歪倒（角度 " + std::to_string(a) + "）");
+    }
+
+    // B. 滚动阻力：纯滚动的球最终应停下来（没有阻力会永远滚）
+    {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":true,"ground_y":0,)"
+             R"("reset":true})");
+        call("world_add_body",
+             R"({"shape":"circle","x":0,"y":0.4,"radius":0.4,"mass":1,"vx":2.0,)"
+             R"("material":"foam","friction_static":0.9,"friction_kinetic":0.6,)"
+             R"("restitution":0,"linear_damping":0})");
+
+        for (int i = 0; i < 1200; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
+
+        const Value st = call("world_state", "{}");
+        const double v = std::fabs(val(st)["bodies"].at(0)["vx"].as_double());
+        check(v < 0.5, "泡沫球滚 4.8 秒后应基本停下（实际 v=" + std::to_string(v) + "）");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -681,6 +729,7 @@ int main() {
     test_incline();
     test_box_on_ramp_and_drag();
     test_rolling_and_tumbling();
+    test_stacking_and_rolling_resistance();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

@@ -47,6 +47,8 @@ export type BodySnapshot = {
   restitution?: number;
   frictionStatic?: number;
   frictionKinetic?: number;
+  /** 滚动阻力系数（只有圆形有意义）。 */
+  rollingResistance?: number;
   shape?: string;
   /** 三角形的三个**局部**顶点（引擎给，前端照抄绘制，不自己推公式）。 */
   vertices?: Array<{ x: number; y: number }>;
@@ -198,6 +200,7 @@ export function asWorldSnapshot(v: unknown): WorldSnapshot {
       restitution: optNum(raw, "restitution"),
       frictionStatic: optNum(raw, "frictionStatic"),
       frictionKinetic: optNum(raw, "frictionKinetic"),
+      rollingResistance: optNum(raw, "rollingResistance"),
       shape: typeof raw.shape === "string" ? raw.shape : undefined,
       vertices: Array.isArray(raw.vertices)
         ? raw.vertices
