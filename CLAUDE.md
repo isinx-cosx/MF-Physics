@@ -224,6 +224,7 @@ MF_Physics\build\bin\probe_call.exe list_functions {}
 | WebView2 用户数据目录 | 不指定时 `拒绝访问 (os error 5)`，宿主起不来 | `data_directory()` 三级兜底，最终路径写日志 |
 | `hostObjects` 是函数不是对象 | `Object.keys(hostObjects)` 为空 | 用 `hostObjects.sync` 属性访问，别枚举 |
 | `.gitignore` 裸写 `lib/` `bin/` `obj/` | 匹配**任意层级**同名目录，前端 `src/lib/` 被整层忽略，仓库缺文件而本地一切正常 | 构建产物路径一律前导 `/` 锚定；提交后用 `git ls-files <目录>` 复核 |
+| 前端改完只跑 `vite build` | 宿主加载的是 `target/debug/wwwroot`，**不是** `dist/`。不同步就重启，界面永远是旧版，而代码、提交、测试全是对的 | 每次前端改动后：拷 `dist/*` → `wwwroot/`（先删旧 `assets/`）→ 重启宿主 → **看截图确认** |
 
 ---
 
