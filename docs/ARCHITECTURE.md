@@ -99,17 +99,17 @@ MF_Physics/
 ├── json.hpp             无依赖 JSON（复用数学工程同一份）
 ├── core/
 │   ├── vec.hpp          Vec2 / Vec3 / Mat3 / Quat（自研，无外部依赖）
-│   ├── body.hpp/.cpp    Body：质量、惯量、位姿、速度、睡眠标志
-│   ├── material.hpp/.cpp 材质：密度、摩擦、恢复系数
-│   ├── world.hpp/.cpp   World：容器、step()、状态快照/回滚
-│   └── integrator.hpp/.cpp Euler / SemiImplicit / Verlet / RK4
-├── force/               gravity spring drag buoyancy field
-├── collision/           aabb circle sat gjk impulse
-├── mechanics/           刚体动力学 API 适配层
+│   ├── body.hpp         Body：质量、惯量、位姿、速度、冲量累计
+│   ├── material.hpp     材质：密度、摩擦、恢复系数 + 6 种预设
+│   ├── world.hpp/.cpp   World：容器、step()、弹簧/约束、碰撞、受力分解
+│   └── integrator.hpp   Euler / SemiImplicit / Verlet / RK4（头文件内联）
+├── force/forces.hpp     基础受力分解（重力 / 阻尼 / 支持力 / 摩擦）
+├── collision/collision.hpp  圆-圆窄相位 + 冲量求解
+├── mechanics_api.cpp    世界与刚体的 JSON 分发层（11 个 action）
 ├── celestial/           N 体（Phase 3）
 ├── electromagnetism/    Phase 4
 ├── thermodynamics/      Phase 4
-└── tests/               C++ 契约测试
+└── tests/               C++ 契约测试（contract 17 + physics 26）
 ```
 
 **Phase 1–3 零外部依赖**：不引 Eigen、不引 Bullet。理由同 `findings.md` ADR-2

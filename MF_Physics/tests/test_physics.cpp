@@ -203,6 +203,125 @@ void test_determinism() {
     check(a == b, "同一 dt 序列 + 同一初始状态应给出逐位相同的快照");
 }
 
+// ── ⑥ 弹性碰撞：等质量正碰，末速由恢复系数决定 ───────────────────────────
+void test_collision() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":0,"ground_enabled":false,"reset":true})");
+    // 等质量、对称相向。**linear_damping 必须显式置 0**：
+    // rubber 预设自带 0.05 的介质阻尼，飞 0.2 s 就把接近速度从 6 m/s 削到 5.94 m/s，
+    // 冲量随之偏小 —— 那是阻尼在起作用，不是碰撞定律错了。
+    // 这一条最初就是漏了阻尼、把测出来的 -2.324 误判成 bug，故写在这里当路标。
+    call("world_add_body",
+         R"({"shape":"circle","x":-1,"y":0,"radius":0.4,"mass":1,"vx":3,)"
+         R"("material":"rubber","linear_damping":0})");
+    call("world_add_body",
+         R"({"shape":"circle","x":1,"y":0,"radius":0.4,"mass":1,"vx":-3,)"
+         R"("material":"rubber","linear_damping":0})");
+
+    for (int i = 0; i < 80; ++i) call("world_step", R"({"dt":0.008,"substeps":4})");
+
+    const Value st = call("world_state", "{}");
+    const Value& bs = val(st)["bodies"];
+    const double v1 = bs.at(0)["vx"].as_double();
+    const double v2 = bs.at(1)["vx"].as_double();
+    const double x1 = bs.at(0)["x"].as_double();
+    const double x2 = bs.at(1)["x"].as_double();
+
+    // 等质量、e、正碰 v：v1' = -e·v，v2' = +e·v。这是解析结论，不是"看着像"。
+    check_near(v1, -0.8 * 3.0, 1e-6, "碰撞后球 1 速度应为 -e·v");
+    check_near(v2, 0.8 * 3.0, 1e-6, "碰撞后球 2 速度应为 +e·v");
+    check_near(v1 + v2, 0.0, 1e-9, "等质量正碰：动量守恒要求两端速度之和为 0");
+    check(x2 - x1 >= 0.8 - 1e-3, "碰撞后两球不应继续重叠（间距应 >= 半径和）");
+}
+
+// ── ⑦ 弹簧振子：能量（含弹性势能）近似守恒，振幅符合初始拉伸量 ──────────
+void test_spring() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":0,"ground_enabled":false,"reset":true})");
+    // 平衡位置 x=1（rest=1），初始在 x=2 → 拉伸 1 m，振幅应为 1 m
+    call("world_add_body", R"({"shape":"circle","x":2,"y":0,"radius":0.2,"mass":1})");
+    call("world_add_spring",
+         R"({"a":1,"anchor_x":0,"anchor_y":0,"k":10,"rest":1})");
+
+    const Value s0 = call("world_step", R"({"dt":0.002,"substeps":2})");
+    const double e0 = num(val(s0), "totalEnergy");
+    check(e0 > 0.0, "初始总能量应大于 0（弹性势能 ½k·x²）");
+
+    double min_x = 2.0;
+    double max_x = 2.0;
+    Value last;
+    for (int i = 0; i < 2000; ++i) {
+        last = call("world_step", R"({"dt":0.002,"substeps":2})");
+        const Value st = call("world_state", "{}");
+        const double x = val(st)["bodies"].at(0)["x"].as_double();
+        if (x < min_x) min_x = x;
+        if (x > max_x) max_x = x;
+    }
+    const double e1 = num(val(last), "totalEnergy");
+
+    check(std::fabs(e1 - e0) / e0 < 0.02,
+          "弹簧振子总能量应近似守恒（含弹性势能；漂移 " +
+              std::to_string(std::fabs(e1 - e0) / e0 * 100.0) + " %）");
+    check(min_x < 0.2, "应向平衡位置内侧压缩到约 0 m（实际最小 " +
+                           std::to_string(min_x) + "）");
+    check(max_x > 1.8, "应向外摆到约 2 m（实际最大 " + std::to_string(max_x) + "）");
+}
+
+// ── ⑧ 单摆：距离约束不被拉长 ─────────────────────────────────────────────
+void test_pendulum() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+    // 锚点 (0,5)，摆球从 (4,5) 水平释放，摆长 4
+    call("world_add_body", R"({"shape":"circle","x":4,"y":5,"radius":0.1,"mass":1})");
+    call("world_add_constraint", R"({"a":1,"anchor_x":0,"anchor_y":5,"length":4})");
+
+    double max_len_err = 0.0;
+    double min_y = 5.0;
+    for (int i = 0; i < 1500; ++i) {
+        call("world_step", R"({"dt":0.002,"substeps":4})");
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(0);
+        const double dx = b["x"].as_double();
+        const double dy = b["y"].as_double() - 5.0;
+        const double L = std::sqrt(dx * dx + dy * dy);
+        if (std::fabs(L - 4.0) > max_len_err) max_len_err = std::fabs(L - 4.0);
+        if (b["y"].as_double() < min_y) min_y = b["y"].as_double();
+    }
+
+    check(max_len_err < 5e-3,
+          "摆长应保持 4 m 不变（最大偏差 " + std::to_string(max_len_err) +
+              " m）—— 位置与速度投影都要做，只做位置会让摆越荡越高");
+    check(min_y < 1.5, "摆球应摆到低于 y=1.5（实际最低 " + std::to_string(min_y) + "）");
+
+    // ── 独立校验：受力分析给出的合力必须能**预测真实加速度** ────────────
+    //
+    // 这是唯一不看公式只看行为的判据：如果 T 算错了（比如漏掉向心项），
+    // 合力就预测不出下一帧的速度变化。
+    // 早先 T 用"速度投影冲量/dt"折算，漏掉了位置投影贡献的向心加速度，
+    // 摆到水平位置时显示 2.84 N（正确 4.04 N）—— 这条断言就是为它设的。
+    const Value before = call("world_state", "{}");
+    const Value& b0 = val(before)["bodies"].at(0);
+    const double vx0 = b0["vx"].as_double();
+    const double vy0 = b0["vy"].as_double();
+
+    const Value fr = call("world_forces", "{\"id\":1}");
+    const double fx = val(fr)["net"]["x"].as_double();
+    const double fy = val(fr)["net"]["y"].as_double();
+
+    const double dt = 0.002;
+    call("world_step", "{\"dt\":0.002,\"substeps\":4}");
+    const Value after = call("world_state", "{}");
+    const Value& b1 = val(after)["bodies"].at(0);
+    const double ax = (b1["vx"].as_double() - vx0) / dt;
+    const double ay = (b1["vy"].as_double() - vy0) / dt;
+
+    const double scale = std::fmax(1.0, std::hypot(fx, fy));
+    const double pred_err = std::hypot(ax - fx, ay - fy);
+    check(pred_err < 0.08 * scale,
+          "受力分析的合力应预测真实加速度（|Δv/dt − ΣF/m| = " +
+              std::to_string(pred_err) + "，量级 " + std::to_string(scale) + "）");
+}
+
 }  // namespace
 
 int main() {
@@ -211,6 +330,9 @@ int main() {
     test_momentum_conserved();
     test_rest_on_ground();
     test_determinism();
+    test_collision();
+    test_spring();
+    test_pendulum();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

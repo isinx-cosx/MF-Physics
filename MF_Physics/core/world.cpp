@@ -1,26 +1,40 @@
 // world.cpp — 世界容器实现。
 //
-// 积分分两条路：
-//   · 主动力（重力 + 介质阻尼）走所选积分器；
-//   · 地面接触**不进积分器**，它是一次约束求解（位置钳制 + 法向/切向冲量）。
-// 把接触塞进常微分方程里会变成刚性系统，必须把步长压到极小才稳定；
-// 而冲量法在固定步长下就能站住，代价是能量在碰撞瞬间不严格守恒（本来也不守恒）。
+// 一个步长内的执行顺序（顺序本身是设计的一部分）：
+//   1. **清空累加器**（外力 + 冲量）—— 力与冲量都是"当帧输入"，不是状态；
+//   2. 每个子步：清外力 → 累加弹簧力 → 积分 → 地面约束 → 距离约束投影；
+//   3. 子步全部结束后：**圆-圆碰撞**一次。
 //
-// 静止阈值的作用：不做的话，重力每个子步都把物体压进地面一点点，
-// 法向冲量又把它弹起来一点，静止物体永远在肉眼可见地抖。
+// 为什么碰撞放在子步之外：它是 O(n²)。放进 4 个子步里就是 4 倍开销，
+// 而穿透深度由位置修正处理，一次已经够。约束则相反 —— 它必须在每个子步内
+// 投影，否则摆会在一帧里被重力拉出可见的伸长再被拉回，看起来像橡皮筋。
+//
+// 为什么约束用投影而不是力：单摆的绳是**不可伸长**的运动学约束。
+// 用一根很硬的弹簧近似得到的是"会伸缩的摆"，周期是错的（弹簧振子 ≠ 单摆）。
+// 投影法的代价是约束力没有解析式，只能按"冲量 / dt"折算成平均力显示。
 
 #include "world.hpp"
 
 #include <algorithm>
 #include <cmath>
 
+#include "../collision/collision.hpp"
+
 namespace mf {
+
+namespace {
+/// 约束迭代次数。太少会伸长，太多只是白花 CPU（每次迭代线性收敛）。
+constexpr int kConstraintIterations = 8;
+}  // namespace
 
 World::World() = default;
 
 void World::reset() {
     bodies_.clear();
+    springs_.clear();
+    constraints_.clear();
     time_ = 0.0;
+    last_dt_ = 0.0;
     step_index_ = 0;
     next_id_ = 1;
     // 注意：不动 gravity / ground / integrator —— 它们是"场景设置"，
@@ -31,6 +45,7 @@ int World::add_body(const Body& src) {
     Body b = src;
     b.id = next_id_++;
     b.clear_accumulators();
+    b.clear_impulses();
     bodies_.push_back(b);
     return b.id;
 }
@@ -40,7 +55,25 @@ bool World::remove_body(int id) {
                                  [id](const Body& b) { return b.id == id; });
     if (it == bodies_.end()) return false;
     bodies_.erase(it);
+    // 连带删掉引用该刚体的元件，否则会留下悬空的 id
+    springs_.erase(std::remove_if(springs_.begin(), springs_.end(),
+                                  [id](const Spring& s) { return s.a == id || s.b == id; }),
+                   springs_.end());
+    constraints_.erase(
+        std::remove_if(constraints_.begin(), constraints_.end(),
+                       [id](const DistanceConstraint& c) { return c.a == id || c.b == id; }),
+        constraints_.end());
     return true;
+}
+
+int World::add_spring(const Spring& s) {
+    springs_.push_back(s);
+    return static_cast<int>(springs_.size());
+}
+
+int World::add_constraint(const DistanceConstraint& c) {
+    constraints_.push_back(c);
+    return static_cast<int>(constraints_.size());
 }
 
 Body* World::find(int id) {
@@ -68,22 +101,139 @@ void World::step(double dt, int substeps) {
     if (!(dt > 0.0) || !std::isfinite(dt)) return;
     const int n = std::clamp(substeps, 1, 64);
     const double h = dt / static_cast<double>(n);
+
+    last_dt_ = dt;
+    for (auto& b : bodies_) {
+        b.clear_accumulators();
+        b.clear_impulses();
+    }
+
     for (int i = 0; i < n; ++i) integrate_one(h);
+
+    // 子步结束后统一处理碰撞（见文件头）
+    resolve_collisions();
+
     time_ += dt;
     ++step_index_;
 }
 
+void World::apply_springs() {
+    for (const auto& s : springs_) {
+        Body* A = find(s.a);
+        if (!A) continue;
+        Body* B = s.b != 0 ? find(s.b) : nullptr;
+        if (s.b != 0 && !B) continue;  // 端点被删了就跳过，不要用悬空 id 造力
+
+        const Vec2 pa = A->position;
+        const Vec2 pb = B ? B->position : s.anchor;
+        const Vec2 d = pb - pa;
+        const double L = length(d);
+        if (L <= 1e-9) continue;  // 两端重合，方向未定义
+
+        const Vec2 n = d / L;
+        const Vec2 va = A->velocity;
+        const Vec2 vb = B ? B->velocity : Vec2{0.0, 0.0};
+        const double rel_v = dot(vb - va, n);
+
+        // f > 0 表示被拉伸，把 A 拉向 B
+        const double f = s.k * (L - s.rest) + s.damping * rel_v;
+        const Vec2 on_a = n * f;
+
+        A->apply_force(on_a);
+        if (B) B->apply_force(on_a * -1.0);
+    }
+}
+
+void World::solve_constraints() {
+    for (int it = 0; it < kConstraintIterations; ++it) {
+        for (const auto& c : constraints_) {
+            Body* A = find(c.a);
+            if (!A) continue;
+            Body* B = c.b != 0 ? find(c.b) : nullptr;
+            if (c.b != 0 && !B) continue;
+
+            const double wA = A->inv_mass();
+            const double wB = B ? B->inv_mass() : 0.0;
+            const double wsum = wA + wB;
+            if (wsum <= 0.0) continue;
+
+            const Vec2 pa = A->position;
+            const Vec2 pb = B ? B->position : c.anchor;
+            const Vec2 d = pb - pa;
+            const double L = length(d);
+            if (L <= 1e-9) continue;
+
+            const Vec2 n = d / L;
+            const double err = L - c.length;
+            if (std::fabs(err) < 1e-9) continue;
+
+            // ① 位置投影：按逆质量加权把两端拉回规定距离
+            const double corr = err / wsum;
+            A->position += n * (corr * wA);
+            if (B) B->position -= n * (corr * wB);
+
+            // ② 速度投影：去掉沿约束方向的相对速度。
+            //    不做这一步的话，摆会沿着绳方向越荡越快（位置被拉回但速度没抵消），
+            //    表现为"越摆越高"——能量凭空增加的经典 bug。
+            const Vec2 va = A->velocity;
+            const Vec2 vb = B ? B->velocity : Vec2{0.0, 0.0};
+            const double rel_v = dot(vb - va, n);
+
+            const double j = -rel_v / wsum;
+            A->velocity -= n * (j * wA);
+            if (B) B->velocity += n * (j * wB);
+        }
+    }
+}
+
+void World::resolve_collisions() {
+    const std::size_t n = bodies_.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        for (std::size_t j = i + 1; j < n; ++j) {
+            Body& A = bodies_[i];
+            Body& B = bodies_[j];
+
+            // 两个都推不动就没必要算
+            if (A.inv_mass() + B.inv_mass() <= 0.0) continue;
+
+            // 宽相位：外接圆。O(n²) 的代价在这一步被大幅削掉，
+            // 因为绝大多数配对连包围圆都不相交。
+            const double rr = A.bounding_radius() + B.bounding_radius();
+            if (distance_sq(A.position, B.position) > rr * rr) continue;
+
+            Contact c;
+            if (!circle_circle(A, B, c)) continue;
+
+            // 摩擦取两材料的几何平均：一个冰面一个橡胶，
+            // 接触面既不是纯冰也不是纯橡胶。
+            const double mu = std::sqrt(
+                std::fmax(0.0, A.material.friction_kinetic * B.material.friction_kinetic));
+            resolve_contact(A, B, c, mu);
+        }
+    }
+}
+
 void World::integrate_one(double h) {
+    // ① 清外力（冲量累计在 step 开头清过一次，这里不动它 ——
+    //    约束/碰撞可能跨子步累积，每次都清会把显示用的平均值清掉）
+    for (auto& b : bodies_) b.clear_accumulators();
+
+    // ② 弹簧力（位置相关，一个子步内视为常量）
+    apply_springs();
+
+    // ③ 积分
     for (auto& b : bodies_) {
         if (!b.is_dynamic()) continue;
-
         const double inv_m = b.inv_mass();
         if (inv_m <= 0.0) continue;
+
+        // 主动力（重力 + 阻尼，依赖速度）+ 本子步的外力（弹簧）
+        const auto force_at = [&](const Vec2& v) { return active_force(b, v) + b.force; };
 
         switch (integrator) {
             case IntegratorKind::ExplicitEuler: {
                 // 教学对照用：位置用**旧**速度更新。能量会单调增长。
-                const Vec2 a = active_force(b, b.velocity) * inv_m;
+                const Vec2 a = force_at(b.velocity) * inv_m;
                 b.position += b.velocity * h;
                 b.velocity += a * h;
                 break;
@@ -91,7 +241,7 @@ void World::integrate_one(double h) {
 
             case IntegratorKind::SemiImplicit: {
                 // 默认：先更新速度，再用**新**速度更新位置。
-                const Vec2 a = active_force(b, b.velocity) * inv_m;
+                const Vec2 a = force_at(b.velocity) * inv_m;
                 b.velocity += a * h;
                 b.position += b.velocity * h;
                 break;
@@ -99,30 +249,27 @@ void World::integrate_one(double h) {
 
             case IntegratorKind::Verlet: {
                 // 速度 Verlet：二阶精度，且只需两次力评估（这里力是解析式，很便宜）
-                const Vec2 a1 = active_force(b, b.velocity) * inv_m;
+                const Vec2 a1 = force_at(b.velocity) * inv_m;
                 b.position += b.velocity * h + a1 * (0.5 * h * h);
                 const Vec2 v_half = b.velocity + a1 * (0.5 * h);
-                const Vec2 a2 = active_force(b, v_half) * inv_m;
+                const Vec2 a2 = force_at(v_half) * inv_m;
                 b.velocity = v_half + a2 * (0.5 * h);
                 break;
             }
 
             case IntegratorKind::RK4: {
                 // 对 (x, v) 做经典四阶。阻尼项线性依赖 v，故这里足够准。
-                const auto accel_at = [&](const Vec2& v) {
-                    return active_force(b, v) * inv_m;
-                };
                 const Vec2 k1x = b.velocity;
-                const Vec2 k1v = accel_at(b.velocity);
+                const Vec2 k1v = force_at(b.velocity) * inv_m;
 
                 const Vec2 k2x = b.velocity + k1v * (0.5 * h);
-                const Vec2 k2v = accel_at(b.velocity + k1v * (0.5 * h));
+                const Vec2 k2v = force_at(b.velocity + k1v * (0.5 * h)) * inv_m;
 
                 const Vec2 k3x = b.velocity + k2v * (0.5 * h);
-                const Vec2 k3v = accel_at(b.velocity + k2v * (0.5 * h));
+                const Vec2 k3v = force_at(b.velocity + k2v * (0.5 * h)) * inv_m;
 
                 const Vec2 k4x = b.velocity + k3v * h;
-                const Vec2 k4v = accel_at(b.velocity + k3v * h);
+                const Vec2 k4v = force_at(b.velocity + k3v * h) * inv_m;
 
                 b.position += (k1x + k2x * 2.0 + k3x * 2.0 + k4x) * (h / 6.0);
                 b.velocity += (k1v + k2v * 2.0 + k3v * 2.0 + k4v) * (h / 6.0);
@@ -136,6 +283,9 @@ void World::integrate_one(double h) {
 
         resolve_ground(b);
     }
+
+    // ④ 距离约束（必须在每个子步内投影，见文件头）
+    solve_constraints();
 }
 
 void World::resolve_ground(Body& b) const {
@@ -165,14 +315,100 @@ void World::resolve_ground(Body& b) const {
         }
     }
 
-    // 静止阈值：见文件头
+    // 静止阈值：不做的话重力每步把物体压进地面一点、法向冲量又弹起一点，
+    // 静止物体永远在肉眼可见地抖。
     if (std::fabs(b.velocity.y) < 0.08) b.velocity.y = 0.0;
 }
 
 ForceReport World::forces_of(int id) const {
     const Body* b = find(id);
     if (!b) return ForceReport{};
-    return analyze_forces(*b, gravity, ground);
+
+    // ① 恒定的主动力 + 地面（force/forces.hpp）
+    ForceReport r = analyze_forces(*b, gravity, ground);
+
+    // ② 弹簧力（真实力，直接算）
+    for (const auto& s : springs_) {
+        if (s.a != id && s.b != id) continue;
+        const Body* A = find(s.a);
+        const Body* B = s.b != 0 ? find(s.b) : nullptr;
+        if (!A) continue;
+        if (s.b != 0 && !B) continue;
+
+        const Vec2 pa = A->position;
+        const Vec2 pb = B ? B->position : s.anchor;
+        const Vec2 d = pb - pa;
+        const double L = length(d);
+        if (L <= 1e-9) continue;
+
+        const Vec2 n = d / L;
+        const Vec2 va = A->velocity;
+        const Vec2 vb = B ? B->velocity : Vec2{0.0, 0.0};
+        const double f = s.k * (L - s.rest) + s.damping * dot(vb - va, n);
+        const Vec2 on_a = n * f;
+        const Vec2 on_this = (s.a == id) ? on_a : on_a * -1.0;
+
+        r.items.push_back({"spring", "弹簧力 F_s", on_this});
+        r.net += on_this;
+    }
+
+    // ③ 距离约束：**解析**求张力。
+    //
+    //    曾经用「速度投影冲量 / dt」折算，实测明显偏小 ——
+    //    摆到接近水平时显示 2.84 N，而正确值是 4.04 N。
+    //    原因是真正提供向心加速度的是**位置投影**，它不产生速度冲量，
+    //    自然不会被记进冲量里。所以约束力只能解析算：
+    //
+    //        T = m·v_t²/L − m·(g·n)        （n 由物体指向锚点）
+    //        T = μ·v_rel_t²/L              （两端都是刚体，μ 为约化质量）
+    for (const auto& c : constraints_) {
+        if (c.a != id && c.b != id) continue;
+        const Body* A = find(c.a);
+        const Body* B = c.b != 0 ? find(c.b) : nullptr;
+        if (!A) continue;
+        if (c.b != 0 && !B) continue;
+
+        const Vec2 pa = A->position;
+        const Vec2 pb = B ? B->position : c.anchor;
+        const Vec2 d = pb - pa;
+        const double L = length(d);
+        if (L <= 1e-9) continue;
+        const Vec2 n = d / L;  // A → 另一端
+
+        Vec2 force_on_a{0.0, 0.0};
+        if (!B) {
+            // 一端固定：向心项 + 重力沿径向的分量
+            const Vec2 v = A->velocity;
+            const double v_n = dot(v, n);
+            const double v_t_sq = std::fmax(0.0, length_sq(v) - v_n * v_n);
+            const double m = A->mass;
+            const double T = m * (v_t_sq / c.length) - m * dot(gravity, n);
+            force_on_a = n * T;
+        } else if (A->mass > 0.0 && B->mass > 0.0) {
+            // 两端都是刚体：只有相对切向速度产生张力
+            const double mu = (A->mass * B->mass) / (A->mass + B->mass);
+            const Vec2 vrel = B->velocity - A->velocity;
+            const double vrel_n = dot(vrel, n);
+            const double vrel_t_sq = std::fmax(0.0, length_sq(vrel) - vrel_n * vrel_n);
+            force_on_a = n * (mu * (vrel_t_sq / c.length));
+        }
+
+        const Vec2 on_this = (c.a == id) ? force_on_a : force_on_a * -1.0;
+        if (length_sq(on_this) > 1e-18) {
+            r.items.push_back({"constraint", "绳张力 T（约束反作用）", on_this});
+            r.net += on_this;
+        }
+    }
+
+    // ④ 碰撞是冲量，按「平均力 = 冲量 / dt」折算 —— 这是严格的时间平均。
+    const double dt = last_dt_;
+    if (dt > 1e-12 && length_sq(b->contact_impulse) > 1e-18) {
+        const Vec2 f = b->contact_impulse * (1.0 / dt);
+        r.items.push_back({"contact", "碰撞接触力（冲量平均）", f});
+        r.net += f;
+    }
+
+    return r;
 }
 
 double World::kinetic_energy() const {
@@ -184,13 +420,25 @@ double World::kinetic_energy() const {
 }
 
 double World::potential_energy() const {
-    // PE = -m·(g · (x - x0))，零势能面取地面。
-    // g 指向下时，位置越高 PE 越大，符合直觉。
+    // 重力势能：PE = -m·(g · (x - x0))，零势能面取地面。
     double e = 0.0;
     for (const auto& b : bodies_) {
         if (!b.is_dynamic()) continue;
         const Vec2 rel{b.position.x, b.position.y - ground.y};
         e += -b.mass * dot(gravity, rel);
+    }
+    // 弹性势能：½k(L - L0)²。
+    // 少了这一项，弹簧振子的"总能量"会看起来剧烈变化 —— 那是统计口径错了，
+    // 不是积分器不守恒。能量诊断必须把弹簧的能量算进去才有意义。
+    for (const auto& s : springs_) {
+        const Body* A = find(s.a);
+        if (!A) continue;
+        const Body* B = s.b != 0 ? find(s.b) : nullptr;
+        if (s.b != 0 && !B) continue;
+        const Vec2 pa = A->position;
+        const Vec2 pb = B ? B->position : s.anchor;
+        const double ext = length(pb - pa) - s.rest;
+        e += 0.5 * s.k * ext * ext;
     }
     return e;
 }

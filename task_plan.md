@@ -41,21 +41,24 @@
 ### 1.3 Force 层 ⏳
 - [x] `force/forces.hpp` — 受力分解（重力 / 介质阻尼 / 支持力 / 摩擦）
       同一份计算既用于积分，也用于界面的受力分析图
-- [ ] 弹簧力（胡克定律）— 单摆/弹簧振子场景依赖它
+- [x] 弹簧力（胡克定律 + 轴向阻尼，`Spring` 元件）— 弹簧振子场景
 - [ ] 浮力
 - [ ] 任意力场组合器
 
-### 1.4 Collision 层 ⏳
-- [ ] `collision/aabb.cpp` — 宽相位
-- [ ] `collision/circle.cpp` — 圆-圆
-- [ ] `collision/sat.cpp` — 分离轴（OBB）
-- [ ] `collision/impulse.cpp` — 冲量求解（含摩擦）
+### 1.4 Collision / Constraint 层 ⏳
+- [x] `collision/collision.hpp` — 圆-圆窄相位 + 冲量求解（法向 + 库仑摩擦）
+- [x] 外接圆宽相位（O(n²) + early-out）
+- [x] 距离约束（绳/杆）：位置投影 + 速度投影，迭代 8 次 — 单摆场景
+- [ ] `collision/sat.cpp` — 分离轴（OBB 盒-盒）
+- [ ] 多接触点 + warm starting + 休眠（堆叠稳定性）
+- [ ] 连续碰撞检测（CCD，防高速穿透）
 
 ### 1.5 Mechanics API 层 ⏳
-- [x] `mechanics_api.cpp` — 7 个 action：
+- [x] `mechanics_api.cpp` — 11 个 action：
       `world_create` / `world_reset` / `world_add_body` / `world_remove_body` /
-      `world_step` / `world_state` / `world_forces`
-- [x] `tests/test_physics.cpp` — 守恒律与解析解断言（15 项）
+      `world_add_spring` / `world_add_constraint` /
+      `world_step` / `world_state` / `world_forces` + 2 个诊断 action
+- [x] `tests/test_physics.cpp` — 守恒律与解析解断言（26 项）
 - [ ] `math_bridge.cpp` — 动态加载 `mf_mathematics.dll`（符号求导/积分/特征值）
 
 ### 1.6 Rust 宿主 ✅
@@ -88,13 +91,14 @@
 - [ ] 属性面板可编辑（待引擎 `world_set_body`）
 - [ ] 拖拽摆放 / 框选 / 多选
 
-### 1.8 预置场景 + 端到端验证 ⏳
-- [ ] 场景 1：自由落体（能量守恒断言）
-- [ ] 场景 2：单摆（周期误差 < 0.1%）
-- [ ] 场景 3：弹性碰撞（动量 + 动能守恒）
-- [ ] 场景 4：弹簧振子（总能量守恒）
-- [ ] 场景 5：抛体运动（射程解析解对比）
-- [ ] 启动 `mf-physics-host.exe` 端到端验证
+### 1.8 预置场景 + 端到端验证 ✅
+- [x] 场景 1：自由落体（能量守恒、弹跳衰减）
+- [x] 场景 2：抛体运动（可与解析射程对比）
+- [x] 场景 3：弹性碰撞（等质量 e=1 速度互换、动量守恒）
+- [x] 场景 4：弹簧振子（总能量含 ½kx²、振幅对初始拉伸）
+- [x] 场景 5：单摆（摆长恒定、T=2π√(L/g)）
+- [x] 场景 6：多球弹跳（不同恢复系数对照）
+- [x] 启动 `mf-physics-host.exe` 端到端验证（宿主内截图确认）
 
 ---
 

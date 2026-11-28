@@ -1,35 +1,40 @@
 # ══════════════════════════════════════════════════════════════════
 # 构建产物
+#
+# ⚠ 这里的路径**必须锚定到具体目录**（前导 /）。
+#   裸写 `lib/` `bin/` `obj/` 会匹配**任意层级**的同名目录 ——
+#   前端 `src/lib/` 曾被 `lib/` 整层忽略，导致仓库里少了
+#   bridge.ts / engineMap.ts / types.ts / selfCheck.ts / scenarios.ts，
+#   别人 clone 下来构建不出前端，而本地一切正常（构建产物都在）。
+#   这个事故的教训：忽略规则必须"只命中想命中的东西"。
 # ══════════════════════════════════════════════════════════════════
-build/
-dist/
-target/
-out/
-obj/
-bin/
-lib/
+/MF_Physics/build/
+/MF_Physics.Host.Rust/target/
+/MF_UI/MFPhysics.UI.React/dist/
+/MF_UI/MFPhysics.UI.React/node_modules/
+/MF_UI/MFPhysics.UI.React/.npm-cache/
+/MF_UI/MFPhysics.UI.React/.vite/
 
-# C/C++ 中间件
-*.obj
+# C/C++ 中间件（这几条是**文件后缀**，不会误伤目录）
 *.pdb
 *.ilk
 *.exp
 *.o
 *.a
 
+# ⚠ 不忽略 *.obj：它既是 MSVC 中间文件，也可能是**合法的目录名**。
+#   中间产物都在 build/ 里，已被上面覆盖。
+#
 # ⚠ 不全局忽略 *.dll / *.exe：
-#   宿主运行时需要把 mf_mathematics.dll 与 mf_physics.dll 放在 exe 同目录，
-#   这些可能需要入库或随安装包分发。构建产物已由上面的 build/ 等目录覆盖。
+#   宿主运行时需要把 mf_physics.dll 放在 exe 同目录，
+#   这些可能需要入库或随安装包分发。
 
 # ══════════════════════════════════════════════════════════════════
 # 前端
 # ══════════════════════════════════════════════════════════════════
 node_modules/
 .pnpm-store/
-.vite/
 *.tsbuildinfo
-# npm 缓存被强制放进了工程内（沙箱不允许写用户目录缓存，见 CLAUDE.md §11）
-.npm-cache/
 
 # ══════════════════════════════════════════════════════════════════
 # Rust

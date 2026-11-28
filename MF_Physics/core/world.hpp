@@ -25,6 +25,39 @@ struct StepResult {
     double time = 0.0;
 };
 
+/**
+ * 弹簧元件（两个端点之间的胡克力）。
+ *
+ * `b == 0` 表示另一端接**固定锚点** `anchor` —— 弹簧振子就是这种；
+ * `b != 0` 表示连接两个刚体。锚点不参与受力（它是"世界"的一部分）。
+ */
+struct Spring {
+    int a = 0;          ///< 端点 A 的刚体 id
+    int b = 0;          ///< 端点 B 的刚体 id；0 = 接固定锚点
+    Vec2 anchor;        ///< b == 0 时的固定点（世界坐标）
+    double k = 100.0;   ///< 劲度系数 N/m
+    double rest = 0.0;  ///< 自然长度 m
+    double damping = 0.0;  ///< 沿轴向的阻尼 N·s/m
+};
+
+/**
+ * 距离约束（绳/杆）：强制两端距离恒为 `length`。
+ *
+ * 与弹簧的区别：弹簧是**力**（可伸长、会振荡），
+ * 约束是**运动学限制**（不可伸长）。单摆必须用后者 ——
+ * 用一根很硬的弹簧近似会得到"会伸缩的摆"，周期是错的。
+ *
+ * 求解方式：位置-速度交替投影（PBD 风格），迭代若干次。
+ * 优点是不需要算拉格朗日乘子，且在中等迭代数下稳定；
+ * 代价是约束力不是精确解，只能按"冲量/dt"折算成平均力显示。
+ */
+struct DistanceConstraint {
+    int a = 0;
+    int b = 0;          ///< 0 = 接固定锚点
+    Vec2 anchor;
+    double length = 1.0;
+};
+
 class World {
 public:
     World();
@@ -58,6 +91,16 @@ public:
     /// 某物体的受力分解（供界面画受力分析图）。找不到返回空报告。
     ForceReport forces_of(int id) const;
 
+    // ── 元件（弹簧 / 距离约束）──────────────────────────────────────────────
+    int add_spring(const Spring& s);
+    int add_constraint(const DistanceConstraint& c);
+    const std::vector<Spring>& springs() const { return springs_; }
+    const std::vector<DistanceConstraint>& constraints() const { return constraints_; }
+    std::size_t element_count() const { return springs_.size() + constraints_.size(); }
+
+    /// 上一步使用的总步长（冲量 → 平均力 的换算依据）。
+    double last_dt() const { return last_dt_; }
+
     // ── 诊断量（守恒律自检）────────────────────────────────────────────────
     double kinetic_energy() const;
     double potential_energy() const;  ///< 以 ground.y 为零势能面
@@ -81,8 +124,18 @@ private:
     /// 主动力（重力 + 介质阻尼）—— 地面约束不在其中，它由 resolve_ground 处理。
     Vec2 active_force(const Body& b, const Vec2& velocity) const;
 
+    /// 把弹簧力累加进各刚体的 force（每子步调用一次）
+    void apply_springs();
+    /// 位置-速度投影求解距离约束（每子步调用）
+    void solve_constraints();
+    /// 圆-圆碰撞（每步调用一次，不进子步 —— O(n²)，子步里跑代价翻倍）
+    void resolve_collisions();
+
     std::vector<Body> bodies_;
+    std::vector<Spring> springs_;
+    std::vector<DistanceConstraint> constraints_;
     double time_ = 0.0;
+    double last_dt_ = 0.0;
     long long step_index_ = 0;
     int next_id_ = 1;
 };

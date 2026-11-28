@@ -64,6 +64,9 @@ const COLORS = {
   forceNormal: "#2563eb",
   forceFriction: "#d97706",
   forceDrag: "#64748b",
+  forceSpring: "#0891b2",
+  forceConstraint: "#4f46e5",
+  forceContact: "#db2777",
   forceNet: "#7c3aed",
 };
 
@@ -614,6 +617,12 @@ function forceColor(name: string): string {
       return COLORS.forceFriction;
     case "drag":
       return COLORS.forceDrag;
+    case "spring":
+      return COLORS.forceSpring;
+    case "constraint":
+      return COLORS.forceConstraint;
+    case "contact":
+      return COLORS.forceContact;
     default:
       return COLORS.label;
   }

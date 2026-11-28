@@ -23,6 +23,9 @@ const FORCE_COLORS: Record<string, string> = {
   normal: "#2563eb",
   friction: "#d97706",
   drag: "#64748b",
+  spring: "#0891b2",
+  constraint: "#4f46e5",
+  contact: "#db2777",
 };
 
 function fmt(v: number | undefined, digits = 3): string {

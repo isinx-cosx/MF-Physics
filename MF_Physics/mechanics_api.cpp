@@ -76,7 +76,10 @@ Value forces_value(const ForceReport& r) {
 }
 
 Value body_value(const Body& b, const World& w) {
-    const ForceReport fr = mf::analyze_forces(b, w.gravity, w.ground);
+    // 用 world 的**完整**受力分解：除重力/阻尼/地面外，还包括弹簧、约束、碰撞。
+    // 早期版本这里调 analyze_forces（只有基础力），于是弹簧振子和单摆的受力图里
+    // 看不到弹簧与绳 —— 界面"看起来"少了一个力，实际是取数取窄了。
+    const ForceReport fr = w.forces_of(b.id);
 
     Value o = Value::make_object();
     o.set("id", Value(static_cast<long long>(b.id)));
@@ -117,6 +120,8 @@ Value world_header(const World& w) {
     o.set("ground", std::move(g));
 
     o.set("bodyCount", Value(static_cast<long long>(w.body_count())));
+    o.set("springCount", Value(static_cast<long long>(w.springs().size())));
+    o.set("constraintCount", Value(static_cast<long long>(w.constraints().size())));
     return o;
 }
 
@@ -228,6 +233,30 @@ void register_all() {
                 b.velocity = vel;
                 b.angle = angle;
 
+                // 单个刚体的材质覆写。
+                // 为什么需要：预设材质是"现实值"（橡胶的线性阻尼 0.05），
+                // 而教学演示常要**理想条件**（无阻尼 + e=1 的完全弹性碰撞）。
+                // 没有覆写就只能自己造一堆材质预设，越加越乱。
+                if (args.is_object() && args.has("restitution")) {
+                    const double e = get_double(args, "restitution");
+                    if (e < 0.0 || e > 1.0) {
+                        throw arg_error("restitution 应在 [0, 1]：收到 " +
+                                        std::to_string(e));
+                    }
+                    b.material.restitution = e;
+                }
+                if (args.is_object() && args.has("linear_damping")) {
+                    const double d = get_double(args, "linear_damping");
+                    if (d < 0.0) throw arg_error("linear_damping 不能为负");
+                    b.material.linear_damping = d;
+                }
+                if (args.is_object() && args.has("friction")) {
+                    const double f = get_double(args, "friction");
+                    if (f < 0.0) throw arg_error("friction 不能为负");
+                    b.material.friction_static = f;
+                    b.material.friction_kinetic = f;
+                }
+
                 // 质量：未指定时按「密度 × 面积 × 厚度 1 m」估算，
                 // 这样不同材质的同类物体惯量关系才说得通。
                 if (args.is_object() && args.has("mass")) {
@@ -253,7 +282,8 @@ void register_all() {
             },
             "{shape: \"circle\"|\"box\", x: number, y: number, radius?: number, "
             "width?: number, height?: number, mass?: number, vx?: number, vy?: number, "
-            "angle?: number, material?: string, static?: bool}"));
+            "angle?: number, material?: string, static?: bool, "
+            "restitution?: number, linear_damping?: number, friction?: number}"));
 
     // ── world_remove_body ──────────────────────────────────────────────────
     mf::registry::register_function(
@@ -271,6 +301,110 @@ void register_all() {
                 return out;
             },
             "{id: int}"));
+
+    // ── world_add_spring ───────────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_add_spring",
+        make_handler(
+            [](const Value& args) {
+                World& w = mf::world();
+
+                mf::Spring s;
+                s.a = static_cast<int>(get_int(args, "a"));
+                const Body* A = w.find(s.a);
+                if (!A) {
+                    throw arg_error("找不到 id 为 " + std::to_string(s.a) +
+                                    " 的刚体 A。先调 world_state 看现有 id。");
+                }
+
+                s.b = static_cast<int>(
+                    get_int_opt_bounded(args, "b", 0, 0, 1 << 30, "刚体 B 的 id"));
+                const Body* B = nullptr;
+                if (s.b != 0) {
+                    if (s.b == s.a) throw arg_error("弹簧两端不能是同一个刚体");
+                    B = w.find(s.b);
+                    if (!B) {
+                        throw arg_error("找不到 id 为 " + std::to_string(s.b) + " 的刚体 B。");
+                    }
+                } else {
+                    // b 缺省 → 接固定锚点，此时必须给 anchor_x / anchor_y
+                    s.anchor = Vec2{get_double(args, "anchor_x"), get_double(args, "anchor_y")};
+                }
+
+                s.k = get_double(args, "k");
+                if (!(s.k > 0.0)) throw arg_error("k（劲度系数）必须为正数");
+
+                // rest 缺省 = **当前距离**：不预紧，接上就是自然长度。
+                // 若缺省成 0，任何弹簧一接上就是"被拉伸到全长"，
+                // 会瞬间把物体弹飞——那不是用户要的默认行为。
+                const Vec2 pb = B ? B->position : s.anchor;
+                const double current = mf::length(pb - A->position);
+                if (!(current > 1e-9)) {
+                    throw arg_error("两端距离为 0，弹簧方向未定义。请把刚体或锚点分开。");
+                }
+                s.rest = get_double_opt(args, "rest", current);
+                if (s.rest < 0.0) throw arg_error("rest（自然长度）不能为负");
+                s.damping = get_double_opt(args, "damping", 0.0);
+                if (s.damping < 0.0) throw arg_error("damping 不能为负");
+
+                const int idx = w.add_spring(s);
+
+                Value out = Value::make_object();
+                out.set("index", Value(static_cast<long long>(idx)));
+                out.set("rest", Value(s.rest));
+                out.set("springCount", Value(static_cast<long long>(w.springs().size())));
+                return out;
+            },
+            "{a: int, b?: int, anchor_x?: number, anchor_y?: number, k: number, "
+            "rest?: number, damping?: number}"));
+
+    // ── world_add_constraint ───────────────────────────────────────────────
+    mf::registry::register_function(
+        "world_add_constraint",
+        make_handler(
+            [](const Value& args) {
+                World& w = mf::world();
+
+                mf::DistanceConstraint c;
+                c.a = static_cast<int>(get_int(args, "a"));
+                const Body* A = w.find(c.a);
+                if (!A) {
+                    throw arg_error("找不到 id 为 " + std::to_string(c.a) +
+                                    " 的刚体。先调 world_state 看现有 id。");
+                }
+
+                c.b = static_cast<int>(
+                    get_int_opt_bounded(args, "b", 0, 0, 1 << 30, "刚体 B 的 id"));
+                const Body* B = nullptr;
+                if (c.b != 0) {
+                    if (c.b == c.a) throw arg_error("约束两端不能是同一个刚体");
+                    B = w.find(c.b);
+                    if (!B) {
+                        throw arg_error("找不到 id 为 " + std::to_string(c.b) + " 的刚体 B。");
+                    }
+                } else {
+                    c.anchor = Vec2{get_double(args, "anchor_x"), get_double(args, "anchor_y")};
+                }
+
+                // length 缺省 = 当前距离（等于"就地拴住"，不会突然被拽走）
+                const Vec2 pb = B ? B->position : c.anchor;
+                const double current = mf::length(pb - A->position);
+                if (!(current > 1e-9)) {
+                    throw arg_error("两端距离为 0，约束方向未定义。请把刚体或锚点分开。");
+                }
+                c.length = get_double_opt(args, "length", current);
+                if (!(c.length > 0.0)) throw arg_error("length（约束长度）必须为正数");
+
+                const int idx = w.add_constraint(c);
+
+                Value out = Value::make_object();
+                out.set("index", Value(static_cast<long long>(idx)));
+                out.set("length", Value(c.length));
+                out.set("constraintCount",
+                        Value(static_cast<long long>(w.constraints().size())));
+                return out;
+            },
+            "{a: int, b?: int, anchor_x?: number, anchor_y?: number, length?: number}"));
 
     // ── world_step ─────────────────────────────────────────────────────────
     mf::registry::register_function(
@@ -332,7 +466,12 @@ void register_all() {
                                     " 是静态刚体，它不受主动力驱动（合外力恒为零是约束的结果）。");
                 }
 
-                const ForceReport fr = mf::analyze_forces(*b, w.gravity, w.ground);
+                // 必须用 World::forces_of（含弹簧 / 约束 / 碰撞），
+                // 不能直接调 analyze_forces（只有重力/阻尼/地面）。
+                // 早先这里用的是后者，于是 world_state 的受力里有绳张力、
+                // world_forces 里却没有 —— 同一份数据两个口径，
+                // 界面按哪个显示都不对。现在两条出口共用同一个函数。
+                const ForceReport fr = w.forces_of(id);
                 Value out = Value::make_object();
                 out.set("id", Value(raw));
                 out.set("forces", forces_value(fr));

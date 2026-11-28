@@ -69,6 +69,20 @@ struct Body {
     Vec2 force;
     double torque = 0.0;
 
+    /**
+     * 本步内由**冲量式**相互作用施加的冲量：
+     *   contact_impulse —— 地面接触与刚体间碰撞
+     *
+     * 为什么要记下来：碰撞不是"持续的力"，没有可写的力公式，它是瞬时冲量。
+     * 但界面上必须能画出"它正在被撞"，所以按 `平均力 = 冲量 / dt` 折算 ——
+     * 这是严格意义下的时间平均力，不是编出来的数。
+     *
+     * ⚠ 距离约束**不在这里**：约束力要解析算，见 world.cpp 的 forces_of。
+     *   曾经也按冲量折算，结果明显偏小（摆到水平位置显示 2.84 N，正确值 4.04 N），
+     *   因为提供向心加速度的是**位置投影**，它不产生速度冲量。
+     */
+    Vec2 contact_impulse;
+
     double mass = 1.0;   ///< kg。仅 Dynamic 有意义。
     bool sleeping = false;
 
@@ -151,6 +165,9 @@ struct Body {
         force = Vec2{};
         torque = 0.0;
     }
+
+    /// step 开始时清零冲量累计（见 contact_impulse 的说明）
+    void clear_impulses() { contact_impulse = Vec2{}; }
 
     // ── 诊断量（能量与动量守恒的自检依据）────────────────────────────────
 
