@@ -99,10 +99,20 @@ Value body_value(const Body& b, const World& w) {
     o.set("kind", Value(b.kind == BodyKind::Static     ? "static"
                         : b.kind == BodyKind::Kinematic ? "kinematic"
                                                         : "dynamic"));
-    o.set("shape", Value(b.shape.kind == ShapeKind::Circle ? "circle" : "box"));
+    o.set("shape", Value(b.shape.kind == ShapeKind::Circle     ? "circle"
+                        : b.shape.kind == ShapeKind::Box       ? "box"
+                                                               : "triangle"));
     o.set("radius", Value(b.shape.radius));
     o.set("halfW", Value(b.shape.half_w));
     o.set("halfH", Value(b.shape.half_h));
+
+    // 三角形把三个**局部**顶点一并给出，前端据此绘制，不必自己推公式 ——
+    // 形状定义只有一个真源（Shape::tri_vertex），前端照抄即可。
+    if (b.shape.kind == ShapeKind::Triangle) {
+        Value vs = Value::make_array();
+        for (int i = 0; i < 3; ++i) vs.push_back(vec2_value(b.shape.tri_vertex(i)));
+        o.set("vertices", std::move(vs));
+    }
     o.set("grounded", Value(mf::on_ground(b, w.ground)));
 
     o.set("forces", forces_value(fr));
@@ -227,8 +237,15 @@ void register_all() {
                         throw arg_error("width / height 必须为正数");
                     }
                     b = Body::make_box(width, height, 1.0, pos, angle);
+                } else if (same(shape.c_str(), "triangle")) {
+                    const double width = get_double_opt(args, "width", 1.0);
+                    const double height = get_double_opt(args, "height", 1.0);
+                    if (!(width > 0.0) || !(height > 0.0)) {
+                        throw arg_error("width / height 必须为正数");
+                    }
+                    b = Body::make_triangle(width, height, 1.0, pos, angle);
                 } else {
-                    throw arg_error("shape 只接受 circle / box，收到：" + shape);
+                    throw arg_error("shape 只接受 circle / box / triangle，收到：" + shape);
                 }
 
                 b.material = mat;
@@ -316,6 +333,44 @@ void register_all() {
                 return out;
             },
             "{id: int}"));
+
+    // ── world_set_body ─────────────────────────────────────────────────────
+    //
+    // 拖拽改位置、以及将来属性面板编辑的入口。
+    // 语义是**直接改写状态**（teleport），不做力的施加 —— 拖拽是编辑操作，
+    // 不是物理交互，用弹簧去拉会让物体拖起来像果冻。
+    // 同时把速度清零：否则松手后物体会带着拖动过程中积累的速度飞出去。
+    mf::registry::register_function(
+        "world_set_body",
+        make_handler(
+            [](const Value& args) {
+                World& w = mf::world();
+                const long long raw = get_int(args, "id");
+                const int id = static_cast<int>(raw);
+                Body* b = w.find(id);
+                if (!b) {
+                    throw arg_error("找不到 id 为 " + std::to_string(id) +
+                                    " 的刚体。先调 world_state 看现有 id。");
+                }
+
+                if (args.is_object() && args.has("x")) b->position.x = get_double(args, "x");
+                if (args.is_object() && args.has("y")) b->position.y = get_double(args, "y");
+                if (args.is_object() && args.has("angle")) {
+                    b->angle = mf::wrap_angle(get_double(args, "angle"));
+                }
+                if (args.is_object() && args.has("vx")) b->velocity.x = get_double(args, "vx");
+                if (args.is_object() && args.has("vy")) b->velocity.y = get_double(args, "vy");
+
+                // 拖拽/编辑后不要残留上一帧的力与冲量，否则显示会闪一下旧值
+                b->clear_accumulators();
+                b->clear_impulses();
+
+                Value out = Value::make_object();
+                out.set("ok", Value(true));
+                out.set("body", body_value(*b, w));
+                return out;
+            },
+            "{id: int, x?: number, y?: number, angle?: number, vx?: number, vy?: number}"));
 
     // ── world_add_spring ───────────────────────────────────────────────────
     mf::registry::register_function(

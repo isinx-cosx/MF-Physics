@@ -102,6 +102,70 @@ inline bool circle_obb(const Body& circle, const Body& box, Contact& out) {
     return true;
 }
 
+/** 点是否在三角形内（同向叉积判定）。 */
+inline bool point_in_triangle(const Vec2& p, const Vec2 w[3]) {
+    const double d1 = cross(w[1] - w[0], p - w[0]);
+    const double d2 = cross(w[2] - w[1], p - w[1]);
+    const double d3 = cross(w[0] - w[2], p - w[2]);
+    const bool neg = (d1 < 0) || (d2 < 0) || (d3 < 0);
+    const bool pos = (d1 > 0) || (d2 > 0) || (d3 > 0);
+    return !(neg && pos);
+}
+
+/**
+ * 圆-三角形窄相位（斜块就是三角形）。
+ *
+ * 思路与 circle_obb 一致：先找三角形上离圆心最近的点（三条边各投影一次取最小），
+ * 再用"圆心在内 / 在外"决定穿透深度。边上的情况由 clamp 覆盖，不用额外分支。
+ *
+ * @param out.normal 约定为**从 A（圆）指向 B（三角形）**
+ */
+inline bool circle_triangle(const Body& circle, const Body& tri, Contact& out) {
+    if (circle.shape.kind != ShapeKind::Circle ||
+        tri.shape.kind != ShapeKind::Triangle) {
+        return false;
+    }
+
+    Vec2 w[3];
+    for (int i = 0; i < 3; ++i) {
+        w[i] = tri.position + rotate(tri.shape.tri_vertex(i), tri.angle);
+    }
+
+    const Vec2 c = circle.position;
+    double best_d2 = 1e300;
+    Vec2 best_p{};
+
+    for (int i = 0; i < 3; ++i) {
+        const Vec2 a = w[i];
+        const Vec2 ab = w[(i + 1) % 3] - a;
+        const double len2 = length_sq(ab);
+        double t = len2 > 1e-18 ? dot(c - a, ab) / len2 : 0.0;
+        t = clamp(t, 0.0, 1.0);
+        const Vec2 p = a + ab * t;
+        const double d2 = length_sq(c - p);
+        if (d2 < best_d2) {
+            best_d2 = d2;
+            best_p = p;
+        }
+    }
+
+    const bool inside = point_in_triangle(c, w);
+    const double r = circle.shape.radius;
+    if (!inside && best_d2 > r * r) return false;
+
+    const Vec2 dir = best_p - c;  // 圆心 → 表面
+    const double dist = std::sqrt(best_d2);
+    if (dist <= 1e-12) {
+        out.normal = Vec2{1.0, 0.0};  // 完全重合，取确定性方向
+        out.penetration = r;
+        return true;
+    }
+
+    out.normal = dir / dist;                 // 圆 → 三角形
+    out.penetration = inside ? r + dist : r - dist;
+    return true;
+}
+
 /** 摩擦冲量求解：静摩擦先试"完全粘住"，超出 μs·Jn 才降级为动摩擦 μk。 */
 inline double friction_impulse(double need, double jn, double mu_s, double mu_k) {
     if (jn <= 0.0) return 0.0;

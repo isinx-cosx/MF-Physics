@@ -53,7 +53,15 @@ struct GroundState {
  * Phase 4 上 3D 时应换成支撑点/支撑多边形。
  */
 inline double half_height(const Body& b) {
-    return b.shape.kind == ShapeKind::Circle ? b.shape.radius : b.shape.half_h;
+    if (b.shape.kind == ShapeKind::Circle) return b.shape.radius;
+    if (b.shape.kind == ShapeKind::Box) return b.shape.half_h;
+    // 三角形：取**旋转后**最低顶点到中心的竖直距离 —— 斜块倾斜时这才对
+    double lowest = 0.0;
+    for (int i = 0; i < 3; ++i) {
+        const Vec2 v = rotate(b.shape.tri_vertex(i), b.angle);
+        if (v.y < lowest) lowest = v.y;
+    }
+    return -lowest;
 }
 
 /** 物体是否与地面接触（含极小的容差，避免浮点抖动导致状态闪烁）。 */

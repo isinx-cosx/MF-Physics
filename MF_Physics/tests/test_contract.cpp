@@ -32,10 +32,11 @@ void check(bool cond, const std::string& what) {
 }
 
 // 每次新增 action 都要有意识地 +1。
-// 当前 11 个：list_functions, physics_info, world_create, world_reset,
-//              world_add_body, world_remove_body, world_add_spring,
-//              world_add_constraint, world_step, world_state, world_forces
-constexpr int kExpectedActionCount = 11;
+// 当前 12 个：list_functions, physics_info, world_create, world_reset,
+//              world_add_body, world_remove_body, world_set_body,
+//              world_add_spring, world_add_constraint, world_step,
+//              world_state, world_forces
+constexpr int kExpectedActionCount = 12;
 
 std::string call(const std::string& name, const std::string& args) {
     std::vector<char> buf(4 * 1024 * 1024);

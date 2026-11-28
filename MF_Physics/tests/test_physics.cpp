@@ -413,6 +413,51 @@ void test_incline() {
                                    std::to_string(dist) + " m）—— 不能陷进斜块");
 }
 
+// ── ⑩ 三角形斜块 + world_set_body（拖拽改位置）────────────────────────────
+void test_triangle_and_drag() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+    // 直角三角形：顶点 (-3,0) (3,0) (-3,3)；斜边从 (3,0) 到 (-3,3)，坡度 26.57°
+    call("world_add_body",
+         R"({"shape":"triangle","x":0,"y":1.5,"width":6,"height":3,)"
+         R"("static":true,"material":"stone"})");
+
+    // 斜边法线（朝上）= (0.447, 0.894)，球心 = 斜边中点 + 法线×r
+    const double nx = 0.4472135955;
+    const double ny = 0.8944271910;
+    const double r = 0.3;
+    char buf[384];
+    std::snprintf(buf, sizeof(buf),
+                  R"({"shape":"circle","x":%.5f,"y":%.5f,"radius":%.3f,"mass":1,)"
+                  R"("material":"ice","friction_static":0.9,"friction_kinetic":0.5,)"
+                  R"("restitution":0,"linear_damping":0})",
+                  0.0 + nx * r, 1.5 + ny * r, r);
+    call("world_add_body", buf);
+
+    for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+
+    const Value st = call("world_state", "{}");
+    const Value& ball = val(st)["bodies"].at(1);
+    const double v = std::hypot(ball["vx"].as_double(), ball["vy"].as_double());
+    const double y = ball["y"].as_double();
+
+    check(v < 0.1, "三角形斜块：μs=0.9 > tanθ=0.5，球应站住（实际速率 " +
+                       std::to_string(v) + " m/s）");
+    check(y > 1.0, "球不应穿过三角形掉下去（实际 y=" + std::to_string(y) + "）");
+
+    // 检查三角形确实输出三个顶点（前端靠它绘制）
+    const Value& verts = ball.is_null() ? ball : val(st)["bodies"].at(0)["vertices"];
+    check(verts.is_array() && verts.size() == 3, "三角形应返回 3 个局部顶点供前端绘制");
+
+    // ── world_set_body：拖拽改位置
+    const Value moved = call("world_set_body", "{\"id\":2,\"x\":2.5,\"y\":5.0}");
+    check(!val(moved)["ok"].as_bool() == false, "world_set_body 应成功");
+    const Value after = call("world_state", "{}");
+    const Value& b2 = val(after)["bodies"].at(1);
+    check_near(b2["x"].as_double(), 2.5, 1e-9, "world_set_body 应把 x 改成 2.5");
+    check_near(b2["y"].as_double(), 5.0, 1e-9, "world_set_body 应把 y 改成 5.0");
+}
+
 }  // namespace
 
 int main() {
@@ -425,6 +470,7 @@ int main() {
     test_spring();
     test_pendulum();
     test_incline();
+    test_triangle_and_drag();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

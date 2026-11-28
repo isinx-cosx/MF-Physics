@@ -208,15 +208,17 @@ void World::resolve_collisions() {
             if (distance_sq(A.position, B.position) > rr * rr) continue;
 
             Contact c;
-            // 圆-圆，以及**圆-旋转盒**（球压在斜块上就是这条）。
-            // 盒-盒不做：需要 SAT + 多接触点，见 findings.md ADR-17。
+            // 圆-圆、圆-旋转盒、圆-三角形（斜块）。
+            // 盒-盒与三角形-盒不做：需要 SAT + 多接触点，见 findings.md ADR-17。
             if (circle_circle(A, B, c)) {
                 resolve_contact(A, B, c);
             } else if (circle_obb(A, B, c)) {
                 resolve_contact(A, B, c);
             } else if (circle_obb(B, A, c)) {
-                // 反过来：B 是圆、A 是盒。circle_obb 的法线约定是"圆→盒"，
-                // 这里两个实参换了位置，解算时也要换回来。
+                resolve_contact(B, A, c);
+            } else if (circle_triangle(A, B, c)) {
+                resolve_contact(A, B, c);
+            } else if (circle_triangle(B, A, c)) {
                 resolve_contact(B, A, c);
             }
         }

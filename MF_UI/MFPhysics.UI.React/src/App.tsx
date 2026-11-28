@@ -228,6 +228,23 @@ export default function App() {
     placeBody(p.x, p.y);
   }, [addSpec, ground, placeBody]);
 
+  // ── 拖拽物体 ───────────────────────────────────────────────────────────
+  //
+  // 走 world_set_body（直接改位置），不是用弹簧/力去拉：
+  // 拖拽是**编辑**操作，用物理去拉会让物体像果冻一样弹簧式跟随，
+  // 而且松手后还带着速度飞出去。world_set_body 同时把速度清零。
+  const dragBody = useCallback(
+    (id: number, x: number, y: number) => {
+      const env = engineCall("world_set_body", { id, x, y });
+      if (env.isError) {
+        setLastError(errorText(env));
+        return;
+      }
+      refresh();
+    },
+    [refresh],
+  );
+
   // ── 帧循环 ─────────────────────────────────────────────────────────────
   //
   // 用累加器把"墙钟经过的时间"换算成"要推进几个固定步长"。
@@ -401,6 +418,7 @@ export default function App() {
           selectedId={selectedId}
           onSelect={setSelectedId}
           onPlace={placeBody}
+          onDragBody={dragBody}
           showVelocity={showVelocity}
           showForces={showForces}
         />

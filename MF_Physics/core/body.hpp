@@ -18,7 +18,7 @@
 
 namespace mf {
 
-enum class ShapeKind { Circle = 0, Box = 1 };
+enum class ShapeKind { Circle = 0, Box = 1, Triangle = 2 };
 enum class BodyKind { Dynamic = 0, Static = 1, Kinematic = 2 };
 
 /** 形状。只放几何，不带材质。 */
@@ -26,30 +26,66 @@ struct Shape {
     ShapeKind kind = ShapeKind::Circle;
 
     double radius = 0.5;   ///< Circle
-    double half_w = 0.5;   ///< Box 半宽
-    double half_h = 0.5;   ///< Box 半高
+    double half_w = 0.5;   ///< Box 半宽 / Triangle 半底
+    double half_h = 0.5;   ///< Box 半高 / Triangle 半高
+
+    /**
+     * 三角形的第 i 个**局部**顶点（只有 Triangle 有效）。
+     *
+     * 固定为直角三角形，直角在左下：
+     *   v0 = (-hw, -hh)  v1 = (+hw, -hh)  v2 = (-hw, +hh)
+     * 斜边从右下走到左上，也就是"左高右低"的斜坡。
+     * 想换方向就转角度 —— 不额外做镜像参数，避免三套坐标系。
+     */
+    Vec2 tri_vertex(int i) const {
+        switch (i) {
+            case 0: return {-half_w, -half_h};
+            case 1: return {half_w, -half_h};
+            default: return {-half_w, half_h};
+        }
+    }
 
     /** 面积（二维"体积"）。质量 = 密度 × 面积 × 厚度(默认 1)。 */
     double area() const {
-        return kind == ShapeKind::Circle ? kPi * radius * radius
-                                         : 4.0 * half_w * half_h;
+        switch (kind) {
+            case ShapeKind::Circle: return kPi * radius * radius;
+            case ShapeKind::Box: return 4.0 * half_w * half_h;
+            case ShapeKind::Triangle: return 2.0 * half_w * half_h;  // ½·(2hw)·(2hh)
+        }
+        return 1.0;
     }
 
     /**
      * 绕质心的转动惯量 / 质量。
-     *   圆盘（实心）: I = ½ m r²
-     *   矩形       : I = m (a² + b²) / 12，a = 2·half_w，b = 2·half_h
-     *                       = m (half_w² + half_h²) / 3
+     *   圆盘: ½mr²    矩形: m(a²+b²)/12    直角三角形: m(a²+b²)/18
      */
     double inertia_per_mass() const {
-        if (kind == ShapeKind::Circle) return 0.5 * radius * radius;
-        return (half_w * half_w + half_h * half_h) / 3.0;
+        switch (kind) {
+            case ShapeKind::Circle: return 0.5 * radius * radius;
+            case ShapeKind::Box: return (half_w * half_w + half_h * half_h) / 3.0;
+            case ShapeKind::Triangle:
+                return 2.0 * (half_w * half_w + half_h * half_h) / 9.0;
+        }
+        return 1.0;
     }
 
     /** 用于宽相位剔除的外接圆半径。 */
     double bounding_radius() const {
-        if (kind == ShapeKind::Circle) return radius;
-        return std::sqrt(half_w * half_w + half_h * half_h);
+        switch (kind) {
+            case ShapeKind::Circle: return radius;
+            case ShapeKind::Box:
+                return std::sqrt(half_w * half_w + half_h * half_h);
+            case ShapeKind::Triangle: {
+                double m = 0.0;
+                for (int i = 0; i < 3; ++i) {
+                    const Vec2 v = tri_vertex(i);
+                    const double d = std::sqrt(v.x * v.x + v.y * v.y);
+                    if (d > m) m = d;
+                }
+                return m;
+            }
+        }
+        return 1.0;
     }
 };
 
@@ -135,6 +171,27 @@ struct Body {
 
     static Body make_static_box(double width, double height, Vec2 pos = {}) {
         Body b = make_box(width, height, 0.0, pos);
+        b.kind = BodyKind::Static;
+        return b;
+    }
+
+    /** 直角三角形（斜块）：直角在左下，斜边从右下到左上。 */
+    static Body make_triangle(double width, double height, double mass, Vec2 pos = {},
+                              double angle = 0.0) {
+        Body b;
+        b.kind = BodyKind::Dynamic;
+        b.shape.kind = ShapeKind::Triangle;
+        b.shape.half_w = width * 0.5;
+        b.shape.half_h = height * 0.5;
+        b.mass = mass;
+        b.position = pos;
+        b.angle = angle;
+        return b;
+    }
+
+    static Body make_static_triangle(double width, double height, Vec2 pos = {},
+                                     double angle = 0.0) {
+        Body b = make_triangle(width, height, 0.0, pos, angle);
         b.kind = BodyKind::Static;
         return b;
     }

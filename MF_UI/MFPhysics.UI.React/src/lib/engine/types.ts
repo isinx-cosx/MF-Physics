@@ -48,6 +48,8 @@ export type BodySnapshot = {
   frictionStatic?: number;
   frictionKinetic?: number;
   shape?: string;
+  /** 三角形的三个**局部**顶点（引擎给，前端照抄绘制，不自己推公式）。 */
+  vertices?: Array<{ x: number; y: number }>;
   radius?: number;
   halfW?: number;
   halfH?: number;
@@ -197,6 +199,11 @@ export function asWorldSnapshot(v: unknown): WorldSnapshot {
       frictionStatic: optNum(raw, "frictionStatic"),
       frictionKinetic: optNum(raw, "frictionKinetic"),
       shape: typeof raw.shape === "string" ? raw.shape : undefined,
+      vertices: Array.isArray(raw.vertices)
+        ? raw.vertices
+            .filter((v): v is Record<string, unknown> => isObj(v))
+            .map((v) => ({ x: num(v, "x"), y: num(v, "y") }))
+        : undefined,
       radius: optNum(raw, "radius"),
       halfW: optNum(raw, "halfW"),
       halfH: optNum(raw, "halfH"),

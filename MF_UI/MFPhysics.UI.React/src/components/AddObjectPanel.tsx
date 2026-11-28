@@ -55,7 +55,8 @@ export function specForShape(prev: BodySpec, shape: BodyShape): BodySpec {
     case "box":
       return { ...prev, shape, width: 1.2, height: 1.2, angleDeg: 0, mass: 4, isStatic: false };
     case "ramp":
-      return { ...prev, shape, width: 6, height: 0.4, angleDeg: 30, mass: 1, isStatic: true };
+      // 三角形斜块：6×3 的直角三角形，斜边约 26.6°，默认静态
+      return { ...prev, shape, width: 6, height: 3, angleDeg: 0, mass: 1, isStatic: true };
   }
 }
 
@@ -68,10 +69,8 @@ export function specForShape(prev: BodySpec, shape: BodyShape): BodySpec {
 export function defaultPlacement(spec: BodySpec, ground: GroundInfo): { x: number; y: number } {
   const gy = ground.enabled ? ground.y : 0;
   if (spec.shape === "ramp") {
-    const rad = (spec.angleDeg * Math.PI) / 180;
-    // 斜块中心抬高到"低端刚好落在地面上"
-    const halfLen = spec.width / 2;
-    return { x: 0, y: gy + Math.abs(halfLen * Math.sin(rad)) + spec.height / 2 };
+    // 三角形：底边在局部 y=-half_h，所以中心抬高 height/2 就让它底面贴地
+    return { x: 0, y: gy + spec.height / 2 };
   }
   if (spec.shape === "box") {
     return { x: 0, y: gy + spec.height / 2 + 2.5 };
@@ -79,7 +78,7 @@ export function defaultPlacement(spec: BodySpec, ground: GroundInfo): { x: numbe
   return { x: 0, y: gy + spec.radius + 3.5 };
 }
 
-/** 规格 → world_add_body 的参数对象（唯一出口，避免两处拼装漂移）。 */
+/** 斜块在上表里叫 "ramp"，到引擎里是三角形。 */
 export function specToArgs(spec: BodySpec, x: number, y: number): Record<string, unknown> {
   const rad = (spec.angleDeg * Math.PI) / 180;
   const base: Record<string, unknown> = {
@@ -93,9 +92,10 @@ export function specToArgs(spec: BodySpec, x: number, y: number): Record<string,
   if (spec.shape === "circle") {
     return { ...base, shape: "circle", x, y, radius: spec.radius };
   }
+  // 立方块是 box，斜块是**三角形**（直角在左下，斜边即斜面）
   return {
     ...base,
-    shape: "box",
+    shape: spec.shape === "ramp" ? "triangle" : "box",
     x,
     y,
     width: spec.width,
@@ -122,7 +122,13 @@ export default function AddObjectPanel({
   const set = <K extends keyof BodySpec>(k: K, v: BodySpec[K]) =>
     onChange({ ...spec, [k]: v });
 
-  const tanLimit = Math.tan((spec.angleDeg * Math.PI) / 180);
+  // 斜块的倾角由**宽高比**决定（三角形斜边），不是 angleDeg；
+  // 方块才用 angleDeg。判据必须按同一个角算，否则临界角提示是错的。
+  const slopeDeg =
+    spec.shape === "ramp"
+      ? (Math.atan2(spec.height, spec.width) * 180) / Math.PI
+      : spec.angleDeg;
+  const tanLimit = Math.tan((slopeDeg * Math.PI) / 180);
 
   return (
     <div className="panel add-panel">
@@ -246,7 +252,7 @@ export default function AddObjectPanel({
 
             {spec.shape !== "circle" && (
               <div className="panel-note">
-                临界角：tanθ = μs。当前 θ={spec.angleDeg}°（tanθ=
+                临界角：tanθ = μs。当前 θ={slopeDeg.toFixed(1)}°（tanθ=
                 {tanLimit.toFixed(2)}），μs={spec.muS.toFixed(2)} →{" "}
                 {spec.muS >= tanLimit ? "能站住" : "会下滑"}
               </div>

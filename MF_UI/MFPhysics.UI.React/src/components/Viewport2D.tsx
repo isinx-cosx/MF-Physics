@@ -26,6 +26,8 @@ type Props = {
   onSelect: (id: number | null) => void;
   /** 在放置区内点击空白处 → 投放一个物体（世界坐标）。 */
   onPlace: (x: number, y: number) => void;
+  /** 拖拽物体：把 id 移到世界坐标 (x, y)。 */
+  onDragBody: (id: number, x: number, y: number) => void;
   showVelocity: boolean;
   showForces: boolean;
 };
@@ -76,6 +78,7 @@ export default function Viewport2D({
   selectedId,
   onSelect,
   onPlace,
+  onDragBody,
   showVelocity,
   showForces,
 }: Props) {
@@ -87,6 +90,8 @@ export default function Viewport2D({
   const [center, setCenter] = useState({ x: 0, y: 3 });
 
   const dragRef = useRef<{ px: number; py: number; cx: number; cy: number } | null>(null);
+  /** 正在拖拽的物体（与"平移画布"互斥）。 */
+  const dragBodyRef = useRef<{ id: number; ox: number; oy: number } | null>(null);
 
   // ── 尺寸跟随容器 ─────────────────────────────────────────────────────────
   useEffect(() => {
@@ -157,13 +162,46 @@ export default function Viewport2D({
       } catch {
         /* 合成指针没有真实 id，忽略 */
       }
+
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = e.clientX - rect.left;
+      const py = e.clientY - rect.top;
+
+      // 点中物体 → 进入**拖拽**（不是平移画布）。
+      // 记下"指针与物体中心的偏移"，拖动时保持这个偏移，
+      // 否则物体会瞬间跳到指针正下方，手感是"被吸过去"。
+      const hit = hitTest(px, py, bodies, size, ppm, center);
+      if (hit !== null) {
+        const w = screenToWorld(px, py, size, ppm, center);
+        const target = bodies.find((b) => b.id === hit);
+        dragBodyRef.current = {
+          id: hit,
+          ox: target ? w.x - target.x : 0,
+          oy: target ? w.y - target.y : 0,
+        };
+        onSelect(hit);
+        return;
+      }
+
       dragRef.current = { px: e.clientX, py: e.clientY, cx: center.x, cy: center.y };
     },
-    [center],
+    [bodies, size, ppm, center, onSelect],
   );
 
   const onPointerMove = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
+      const dragging = dragBodyRef.current;
+      if (dragging) {
+        const canvas = canvasRef.current;
+        if (!canvas) return;
+        const rect = canvas.getBoundingClientRect();
+        const w = screenToWorld(e.clientX - rect.left, e.clientY - rect.top, size, ppm, center);
+        onDragBody(dragging.id, w.x - dragging.ox, w.y - dragging.oy);
+        return;
+      }
+
       const d = dragRef.current;
       if (!d) return;
       setCenter({
@@ -171,11 +209,17 @@ export default function Viewport2D({
         y: d.cy + (e.clientY - d.py) / ppm,
       });
     },
-    [ppm],
+    [size, ppm, center, onDragBody],
   );
 
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
+      // 拖拽结束：交给引擎 settle，不做别的（选中已在 pointerdown 时完成）
+      if (dragBodyRef.current) {
+        dragBodyRef.current = null;
+        return;
+      }
+
       const d = dragRef.current;
       dragRef.current = null;
       if (!d) return;
@@ -503,7 +547,18 @@ function drawBody(
   ctx.fillStyle = selected ? COLORS.bodySelected : fill;
   ctx.globalAlpha = 0.85;
 
-  if (b.shape === "box") {
+  if (b.shape === "triangle" && b.vertices && b.vertices.length === 3) {
+    // 顶点来自引擎（局部坐标，y 向上）；屏幕 y 向下，所以取负
+    ctx.beginPath();
+    b.vertices.forEach((v, i) => {
+      const px = v.x * ppm;
+      const py = -v.y * ppm;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    });
+    ctx.closePath();
+    ctx.fill();
+  } else if (b.shape === "box") {
     const w = (b.halfW ?? 0.5) * 2 * ppm;
     const h = (b.halfH ?? 0.5) * 2 * ppm;
     ctx.fillRect(-w / 2, -h / 2, w, h);
