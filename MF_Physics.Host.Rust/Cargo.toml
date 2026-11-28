@@ -1,0 +1,30 @@
+[package]
+name = "mf-physics-host"
+version = "0.1.0"
+edition = "2024"
+description = "MF-Physics 桌面宿主：Tauri v2 + WebView2 同步桥 + mf_physics.dll"
+
+[build-dependencies]
+# 读 tauri.conf.json、生成上下文、写 Windows 资源与清单。没有它编译不过。
+tauri-build = { version = "2.7.1", features = [] }
+
+[dependencies]
+# ⚠ 这三个版本必须**一起**锁死，不能只写 "2" / "0.39"：
+#   webview2-com 的 `PlatformWebview::controller()` 返回的类型必须与 Tauri 依赖的
+#   那份**是同一个 crate 版本**，否则同一个 COM 接口会变成两个不相干的 Rust 类型，
+#   表现为 `expected ICoreWebView2Controller, found ICoreWebView2Controller`。
+#   数学工程验证过的组合：tauri 2.12.1 → webview2-com 0.39.1 → windows 0.62.2。
+tauri = { version = "2.12.1", features = [] }
+webview2-com = "0.39.1"
+windows = { version = "0.62.2", features = [
+  "Win32_Foundation",
+  "Win32_System_Com",                # DISPPARAMS / IDispatch / ITypeInfo / CC_STDCALL
+  "Win32_System_Ole",                # CreateDispTypeInfo / INTERFACEDATA / METHODDATA
+  "Win32_System_Variant",            # VARIANT / VT_* / VARENUM
+  "Win32_System_LibraryLoader",      # LoadLibraryW / GetProcAddress（引擎 FFI）
+  "Win32_System_SystemInformation",  # GetLocalTime（日志时间戳）
+] }
+
+[profile.release]
+lto = "thin"
+strip = true

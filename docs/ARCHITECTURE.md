@@ -127,7 +127,8 @@ Phase 4 若真需要大规模线性代数，再引 Eigen 或委托数学引擎�
 
 ## 3. Rust 宿主（`MF_Physics.Host.Rust/`）
 
-Tauri v2 + WebView2。`src/engine.rs` 与数学工程**只差一个文件名和两个符号名**：
+Tauri 2.12.1 + WebView2。`src/engine.rs` 与数学工程**只差一个文件名和两个符号名**
+（`mf_mathematics.dll`/`math_call` → `mf_physics.dll`/`physics_call`）：
 
 ```rust
 const BUF_SIZES: [usize; 3] = [4 << 20, 16 << 20, 64 << 20];
@@ -137,15 +138,39 @@ type FnCall   = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_char, 
 
 | 文件 | 职责 |
 |---|---|
-| `main.rs` | Tauri 启动、窗口、WebView2 注入 |
-| `engine.rs` | DLL 加载 + 分级缓冲 + `call_json` |
-| `hostobject.rs` | `AddHostObjectToScript` 同步桥，前端 `window.chrome.webview.hostObjects.sync.mf` |
-| `handlers.rs` | `Dispatch(name, argsJson)` / `DispatchJob(...)` |
-| `logging.rs` | 滚动日志，UTF-8 |
+| `main.rs` | Tauri 启动、窗口、WebView2 注入、虚拟主机、数据目录兜底 |
+| `engine.rs` | DLL 加载 + 三级缓冲 + `call_json` |
+| `hostobject.rs` | 手写 `IDispatch`，`AddHostObjectToScript` 同步桥 |
+| `handlers.rs` | `mf` 桥的方法实现 |
+| `logging.rs` | `logs/host.log`，超 2 MB 滚一代 |
 
-同步调用会占住渲染进程主线程 —— 正是 `DispatchJob` 异步通道存在的理由。
-物理仿真按帧推进，**每帧一次 `Dispatch`**，单次开销远低于一次 `rk4` 网格计算，
-故帧循环走同步通道；只有"长时间离线仿真 / 参数扫描"才走异步。
+### 3.1 宿主对象 `mf` 的方法表（v0.1）
+
+| 方法 | 返回 | 用途 |
+|---|---|---|
+| `Dispatch(name, argsJson)` | 引擎原始信封字符串 | **唯一计算入口** |
+| `Ready()` | bool | 引擎是否加载成功 |
+| `Version()` | string | 宿主版本（不是引擎版本） |
+| `FunctionExists(name)` | bool | 只查注册表，不执行 |
+| `EngineInfo()` | JSON | DLL 路径 + 加载状态 + 失败原因 |
+
+`Dispatch` 返回的是**引擎的原始信封字符串**，宿主不做任何包装或美化 ——
+多一层包装就多一处"到底是谁报的错"的歧义。
+
+### 3.2 启动顺序（顺序错了就是"界面打不开引擎"的经典故障）
+
+1. 建窗口，起始页 `about:blank`，先 `visible(false)`；
+2. `with_webview` 里：设底色 → 映射虚拟主机 → **注册宿主对象** → `Navigate` 到首页；
+3. 页面 `Finished` 且不是 `about:` 时才 `show()`；另有 6 秒看门狗强制显示，
+   否则页面加载失败会让用户以为程序没启动。
+
+**先注册、后导航**：反过来页面首帧就可能去调 `mf.Dispatch` 而对象还没挂上。
+
+### 3.3 异步通道（`DispatchJob`）尚未实现
+
+同步调用会占住渲染进程主线程。物理仿真按帧推进、**每帧一次 `Dispatch`**，
+单次开销远低于一次网格计算，故帧循环走同步通道就够。
+`DispatchJob` 要留给 Phase 2 的"长时间离线仿真 / 参数扫描"，**用到再加，不预留**。
 
 ---
 

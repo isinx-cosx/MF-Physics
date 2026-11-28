@@ -110,6 +110,54 @@ dist/index.html         → 资源为 ./assets/ 相对路径（base "./" 生效�
 
 ---
 
+## 2026-10-06（续二）— Rust 宿主完成，三层端到端打通
+
+### 产出 `MF_Physics.Host.Rust/`
+- `Cargo.toml` — **锁死** tauri 2.12.1 / webview2-com 0.39.1 / windows 0.62.2。
+  这三个必须成组锁定：`PlatformWebview::controller()` 的返回类型必须与 Tauri
+  依赖的 webview2-com 是同一个 crate 版本，否则同一个 COM 接口变成两个不相干的
+  类型，编译期报 `expected ICoreWebView2Controller, found ICoreWebView2Controller`。
+- `build.rs` — 把 `mf_physics.dll` 与前端 `dist` 同步到 exe 同目录；**缺了只警告**，
+  保证干净机器上也能 `cargo build` 出一个能起窗口的宿主。
+- `src/hostobject.rs` — 手写 `IDispatch`（IUnknown 3 + IDispatch 4 槽位）+ 由方法表
+  生成的 `ITypeInfo`。三条继承自数学工程的实测结论写在文件头。
+- `src/engine.rs` — 与数学工程只差 DLL 名与第二个符号名。
+- `src/handlers.rs` — `Dispatch` / `Ready` / `Version` / `FunctionExists` / `EngineInfo`。
+- `src/main.rs` — 先注册宿主对象、再导航；WebView2 数据目录三级兜底。
+- `src/logging.rs` — `logs/host.log`（超 2 MB 滚一代）+ `logs/crash.log`。
+- `tools/build-host.bat`、`tools/cdp-eval.mjs`（CDP 求值诊断工具）。
+
+### 端到端验证（截图确认）
+```
+窗口标题        MF-Physics，WebView2 内完整渲染
+日志            宿主对象 mf 已注册（5 个方法）/ 虚拟主机映射 / 导航成功
+页面自检        状态栏「引擎可达 · 0.1.0 · 2 个 action」
+mf.Ready()      true
+mf.Dispatch()   {"isError":false,"value":{"count":2,...}}
+点「运行」      右栏原样显示引擎返回的 physics_info 信封
+```
+
+### 本轮踩到并修掉的两个坑
+
+**① WebView2 同步代理的 `typeof` 是 `"function"`，不是 `"object"`**
+前端 `bridge.ts` 原本写 `if (typeof mf !== "object") return null`，于是桥明明可用
+却被判成"未注入" —— 界面显示「引擎桥未注入」，而宿主日志一切正常。
+症状极具误导性：看起来像宿主没注册，实际是前端判据错了。
+CDP 求值证据：`{"chrome":"object","webview":"object","hostObjects":"function","mf":"function"}`。
+
+**② WebView2 数据目录必须显式指定**
+不指定时 WebView2 自己挑位置（多在 `%LOCALAPPDATA%`），而从工作区内的
+`target\debug` 启动的进程往往**只能写自己所在的工作区**，创建失败 → 窗口创建时
+抛 `拒绝访问 (os error 5)`，整个宿主起不来。现改为三级兜底：
+环境变量 → `%LOCALAPPDATA%\MFPhysics\webview2` → exe 同目录 `EBWebView`。
+
+### 构建备忘
+`cargo build` 联网拉稀疏索引会**静默卡死**（十几分钟 CPU 只有 1.6 秒）。
+`cargo generate-lockfile --offline` 能成功锁定 406 个包（本地缓存齐全），
+之后 `cargo build --offline` 正常，增量 5.47 秒。
+
+---
+
 ## 历史（已作废）
 
 > ⚠ 以下记录属于**已废弃的 Python 方案**，与当前代码库不符，仅作溯源保留。

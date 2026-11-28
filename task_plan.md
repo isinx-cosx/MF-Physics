@@ -54,12 +54,17 @@
 - [ ] `mechanics_api.cpp` — 刚体动力学 action 注册
 - [ ] `math_bridge.cpp` — 动态加载 `mf_mathematics.dll`
 
-### 1.6 Rust 宿主 ⏳
-- [ ] `Cargo.toml` / `build.rs` / `tauri.conf.json`
-- [ ] `src/engine.rs` — DLL 加载 + 三级缓冲（4/16/64 MB）
-- [ ] `src/hostobject.rs` — WebView2 `AddHostObjectToScript` 同步桥
-- [ ] `src/handlers.rs` — `Dispatch` / `DispatchJob`
-- [ ] `src/main.rs` / `src/logging.rs`
+### 1.6 Rust 宿主 ✅
+- [x] `Cargo.toml` — 锁死 tauri 2.12.1 / webview2-com 0.39.1 / windows 0.62.2
+- [x] `build.rs` — 引擎 DLL + 前端 wwwroot 同步到 exe 同目录（缺失只警告）
+- [x] `tauri.conf.json` — `create:false`，窗口由 main.rs 自建
+- [x] `src/engine.rs` — DLL 加载 + 三级缓冲（4/16/64 MB）
+- [x] `src/hostobject.rs` — 手写 IDispatch + ITypeInfo，同步桥
+- [x] `src/handlers.rs` — `Dispatch` / `Ready` / `Version` / `FunctionExists` / `EngineInfo`
+- [x] `src/main.rs` — 先注册再导航、虚拟主机、WebView2 数据目录兜底、6 秒看门狗
+- [x] `src/logging.rs` — `logs/host.log` + 崩溃记录
+- [x] 端到端验证：窗口渲染、`mf.Ready()`→true、`Dispatch` 返回引擎真实信封
+- [ ] `DispatchJob` 异步通道（Phase 2 的离线仿真/参数扫描才需要）
 
 ### 1.7 前端（React 19 + Vite 6 + TS 5.9）⏳
 - [x] `package.json` / `tsconfig.json` / `vite.config.ts`（`base:"./"`）

@@ -161,6 +161,54 @@ Python 侧每帧调用 DLL 的 JSON 往返会成为瓶颈。
 
 ---
 
+## ADR-10：宿主层必须自己处理的两件事（WebView2 的两个坑）
+
+### 10.1 同步宿主对象代理的 `typeof` 是 `"function"`
+
+**实测**：在页面里求值得到
+```json
+{"chrome":"object","webview":"object","hostObjects":"function","mf":"function"}
+```
+`chrome.webview.hostObjects` 本身是**函数**（调用它返回异步命名空间），
+而 `.sync.mf` 这个同步代理**可调用**，`typeof` 给的是 `"function"`。
+
+**事故**：前端 `bridge.ts` 原写 `if (typeof mf !== "object") return null`，
+把可用���桥判成"未注入"，界面一直显示「引擎桥未注入」——
+而宿主日志里"宿主对象 mf 已注册"完全正常。这个错位极难自查，因为
+**症状指向宿主，病灶在前端**。
+
+**决策**：判据改为 `object` 与 `function` 都接受，能否调用交给
+`typeof mf.Dispatch === "function"` 判断。
+
+### 10.2 WebView2 用户数据目录必须显式指定
+
+**实测**：不指定时窗口创建抛 `拒绝访问 (os error 5)`，宿主整个起不来。
+原因是从工作区内的 `target\debug` 启动的进程往往**只能写自己所在的工作区**，
+而 WebView2 默认往 `%LOCALAPPDATA%` 建用户数据目录。
+
+**决策**：三级兜底 —— 环境变量 `MF_WEBVIEW2_DIR` →
+`%LOCALAPPDATA%\MFPhysics\webview2`（安装到 Program Files 时 exe 目录不可写，
+那是唯一可靠位置）→ exe 同目录 `EBWebView`（受限环境保证能起）。
+并把最终选中的路径写进日志，否则出问题只能靠猜。
+
+---
+
+## ADR-11：`mf.Dispatch` 返回引擎**原始信封字符串**，宿主不包装
+
+**决策**：`Dispatch` 把 `physics_call` 的输出原样返回，宿主只在
+"引擎加载失败/调用失败"时才自己造 `{isError:true, value:"..."}` 信封。
+
+**理由**：
+- 多一层包装就多一处"这条错误到底是谁报的"的歧义
+- 引擎的错误消息里带着"缺哪个键、实际传了哪些键"，包装很容易把它降级成
+  "调用失败"四个字，把最有价值的信息丢掉
+- 前端只需处理一种形状
+
+**被否决**：宿主统一包一层 `{ok, data, error}`。
+**否决理由**：与数学引擎的信封形状分叉，两边的解析代码就不能共用了。
+
+---
+
 ## 技术选型
 
 | 领域 | 选择 | 替代方案 | 理由 |

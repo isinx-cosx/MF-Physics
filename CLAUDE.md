@@ -219,6 +219,10 @@ MF_Physics\build\bin\probe_call.exe list_functions {}
 | npm 缓存写在用户目录 | `EPERM ... _cacache\tmp\***`，安装直接失败 | `npm install --cache <工作区内目录>` |
 | npm 安装脚本 `spawn` | `EPERM errno:-4048 syscall:'spawn'` | `npm install --ignore-scripts`（esbuild 二进制由平台包提供） |
 | esbuild / vite build 起子进程 | `spawn EPERM`，构建失败 | 受限环境无法绕过：需在正常桌面会话执行 `npm run build` |
+| `cargo build` 拉稀疏索引 | **静默卡死**，十几分钟 CPU 只有 1.6 秒 | 先 `cargo generate-lockfile --offline`，之后 `cargo build --offline` |
+| WebView2 同步代理的 `typeof` | `mf` 是 `"function"` 不是 `"object"`；判成 `object` 会误报"引擎桥未注入" | 两种都接受，用 `typeof mf.Dispatch === "function"` 判定 |
+| WebView2 用户数据目录 | 不指定时 `拒绝访问 (os error 5)`，宿主起不来 | `data_directory()` 三级兜底，最终路径写日志 |
+| `hostObjects` 是函数不是对象 | `Object.keys(hostObjects)` 为空 | 用 `hostObjects.sync` 属性访问，别枚举 |
 
 ---
 
