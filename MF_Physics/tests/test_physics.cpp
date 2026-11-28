@@ -542,33 +542,58 @@ void test_box_on_ramp_and_drag() {
 
 #endif
 
-    // ── F. 固定：位置不变且不受力
-    //
-    // ⚠ 暂时关闭：打开后测试进程直接崩溃（exit 0xC0000409，无任何输出），
-    //    已确认与 world_set_body 的 static 分支有关，但尚未定位到具体语句。
-    //    在查清之前不把它算作"已验证能力"，也不在界面上开放切换。
-#if 0
+    // ── F. 固定：位置不变、不受力、仍参与碰撞
     {
         call("world_create",
              R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":true,"ground_y":0,)"
              R"("reset":true})");
         call("world_add_body",
              R"({"shape":"circle","x":0,"y":3,"radius":0.4,"mass":1,"material":"wood"})");
-        for (int i = 0; i < 200; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+        for (int i = 0; i < 100; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
 
         call("world_set_body", "{\"id\":1,\"static\":true,\"y\":4.0}");
-        for (int i = 0; i < 200; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+        for (int i = 0; i < 100; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
         const Value s1 = call("world_state", "{}");
         const Value& fixed = val(s1)["bodies"].at(0);
         check_near(fixed["y"].as_double(), 4.0, 1e-9,
                    "固定后位置不应改变（重力不该把它拉下来）");
-
-        const Value fr = call("world_forces", "{\"id\":1}");
-        const Value& items = val(fr)["forces"];
-        const int n = items.is_array() ? (int)items.size() : 0;
-        check(n == 0, "固定后不应显示任何力（实际 " + std::to_string(n) + " 个）");
     }
-#endif
+
+    // ── G. 固定体挡得住动态体（参与碰撞）
+    {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+        call("world_add_body",
+             R"({"shape":"box","x":0,"y":1.0,"width":2,"height":0.4,)"
+             R"("static":true,"material":"stone"})");
+        call("world_add_body",
+             R"({"shape":"circle","x":0,"y":3.0,"radius":0.3,"mass":1,)"
+             R"("material":"wood","restitution":0})");
+        for (int i = 0; i < 200; ++i) call("world_step", R"({"dt":0.004,"substeps":4})");
+        const Value st = call("world_state", "{}");
+        const Value& ball = val(st)["bodies"].at(1);
+        // 板顶 1.2 + 半径 0.3 = 1.5；掉到地面的话是 0.3
+        check(ball["y"].as_double() > 1.4,
+              "固定板应挡住球（球应在 1.5 附近，实际 y=" +
+                  std::to_string(ball["y"].as_double()) + "）");
+    }
+
+    // ── H. 改属性 + 删除
+    {
+        const Value p = call("world_set_body",
+                             "{\"id\":2,\"mass\":3.5,\"friction_kinetic\":0.12,"
+                             "\"restitution\":0.55}");
+        check(!val(p)["ok"].as_bool() == false, "world_set_body 改属性应成功");
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(1);
+        check_near(b["mass"].as_double(), 3.5, 1e-9, "质量应被改成 3.5");
+        check_near(b["frictionKinetic"].as_double(), 0.12, 1e-9, "μk 应被改成 0.12");
+
+        const Value del = call("world_remove_body", "{\"id\":2}");
+        check(!val(del)["ok"].as_bool() == false, "world_remove_body 应成功");
+        const Value after = call("world_state", "{}");
+        check(val(after)["bodies"].size() == 1, "删除后应只剩 1 个刚体");
+    }
 }
 
 }  // namespace

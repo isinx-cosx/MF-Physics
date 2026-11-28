@@ -80,6 +80,7 @@ export default function App() {
   const stepReady = status.reachable && status.functions.has("world_step");
   const stateReady = status.reachable && status.functions.has("world_state");
   const addReady = status.reachable && status.functions.has("world_add_body");
+  const editReady = status.reachable && status.functions.has("world_set_body");
 
   // ── 从引擎拉一次全量快照 ───────────────────────────────────────────────
   const refresh = useCallback((): void => {
@@ -228,9 +229,7 @@ export default function App() {
     placeBody(p.x, p.y);
   }, [addSpec, ground, placeBody]);
 
-  // ── 拖拽物体 ───────────────────────────────────────────────────────────
-  //
-  // 走 world_set_body（直接改位置），不是用弹簧/力去拉：
+  // ── 拖拽物体 ───────────────────────────────────────────────────────────  // 走 world_set_body（直接改位置），不是用弹簧/力去拉：
   // 拖拽是**编辑**操作，用物理去拉会让物体像果冻一样弹簧式跟随，
   // 而且松手后还带着速度飞出去。world_set_body 同时把速度清零。
   const dragBody = useCallback(
@@ -244,6 +243,37 @@ export default function App() {
     },
     [refresh],
   );
+
+  // ── 改属性 / 删除 ──────────────────────────────────────────────────────
+  //
+  // 改完一律重新读世界状态：引擎才是真值，前端不回显自己构造的值。
+  const patchBody = useCallback(
+    (patch: Record<string, number | boolean>) => {
+      if (selectedId === null) return;
+      const env = engineCall("world_set_body", { id: selectedId, ...patch });
+      if (env.isError) {
+        setLastError(errorText(env));
+        return;
+      }
+      setLastError(null);
+      setLog((prev) => [...prev, `修改 #${selectedId}：${Object.keys(patch).join(", ")}`]);
+      refresh();
+    },
+    [selectedId, refresh],
+  );
+
+  const deleteSelected = useCallback(() => {
+    if (selectedId === null) return;
+    const env = engineCall("world_remove_body", { id: selectedId });
+    if (env.isError) {
+      setLastError(errorText(env));
+      return;
+    }
+    setLog((prev) => [...prev, `删除 #${selectedId}`]);
+    setLastError(null);
+    setSelectedId(null);
+    refresh();
+  }, [selectedId, refresh]);
 
   // ── 帧循环 ─────────────────────────────────────────────────────────────
   //
@@ -457,8 +487,10 @@ export default function App() {
         />
         <PropertyPanel
           body={selectedBody}
+          editable={editReady}
           onClear={() => setSelectedId(null)}
-          editable={false}
+          onPatch={patchBody}
+          onDelete={deleteSelected}
         />
         <ForcePanel
           body={selectedBody}

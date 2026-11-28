@@ -877,3 +877,52 @@ button:disabled {
   font-size: 10px;
   line-height: 1.5;
 }
+
+/* ── 属性面板的可编辑控件 ──────────────────────────────────────────────── */
+
+.panel-body.scroll {
+  max-height: 100%;
+  overflow-y: auto;
+}
+
+.panel-x {
+  margin-left: auto;
+  padding: 0 4px;
+  color: var(--text-dim);
+  background: transparent;
+  border: 0;
+  font-size: 14px;
+  line-height: 1;
+}
+
+.panel-x:hover {
+  color: var(--text);
+}
+
+.prop-input {
+  width: 84px;
+  padding: 2px 4px;
+  color: var(--text);
+  text-align: right;
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 3px;
+  font-family: var(--mono);
+  font-size: 11px;
+}
+
+.prop-input:disabled {
+  color: var(--text-dim);
+  background: transparent;
+  border-color: transparent;
+}
+
+.btn-danger {
+  color: #fff;
+  background: #b4372f;
+  border-color: #b4372f;
+}
+
+.btn-danger:hover {
+  background: #c84137;
+}

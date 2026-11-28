@@ -352,6 +352,28 @@ void register_all() {
                                     " 的刚体。先调 world_state 看现有 id。");
                 }
 
+                // ── 固定 / 解除固定（**必须最先处理**）─────────────────────
+                // 固定 = 静态体：不受力、不积分、位置不变，但**仍然参与碰撞**
+                // （别的物体能撞在它上面）。resolve_collisions 只跳过
+                // "两边都推不动"的配对，所以静态体挡得住动态体。
+                //
+                // 放在最前是因为后面 mass 的校验要看"改完之后"的动能状态：
+                // 若先处理 mass，"解除固定 + 同时改质量"会被误判成
+                // "在给固定物体改质量"而报错（实际改完就不再固定了）。
+                if (args.is_object() && args.has("static")) {
+                    const bool fixed = get_bool_opt(args, "static", false);
+                    b->kind = fixed ? BodyKind::Static : BodyKind::Dynamic;
+                    if (fixed) {
+                        b->velocity = Vec2{0.0, 0.0};
+                        b->angular_velocity = 0.0;
+                        b->force = Vec2{0.0, 0.0};
+                        b->torque = 0.0;
+                        // 固定后旧的接触冲量必须清掉，否则受力面板会继续显示
+                        // "被压在身上的力"，而那已经与当前状态无关
+                        b->clear_impulses();
+                    }
+                }
+
                 if (args.is_object() && args.has("x")) b->position.x = get_double(args, "x");
                 if (args.is_object() && args.has("y")) b->position.y = get_double(args, "y");
                 if (args.is_object() && args.has("angle")) {
@@ -360,11 +382,58 @@ void register_all() {
                 if (args.is_object() && args.has("vx")) b->velocity.x = get_double(args, "vx");
                 if (args.is_object() && args.has("vy")) b->velocity.y = get_double(args, "vy");
 
-                // ⚠ 暂不提供"运行中切换固定"。真接进来时测试进程会崩
-                //    （0xC0000409，无输出），尚未定位到具体语句。
-                //    创建时的 static 参数是可用的（world_add_body），
-                //    所以"固定项"目前只能**在添加时**选，不能事后改。
-                //    在查清崩溃之前不开放这条路径 —— 宁可少一个功能，不留一条会崩的接口。
+                // ── 几何 / 材质 的可编辑字段 ────────────────────────────────
+                //
+                // 为什么要能改：改尺寸/质量/摩擦系数是调参的主要动作，
+                // 每次都"删掉重建"会丢掉速度与位置，调参变成反复摆场景。
+                if (args.is_object() && args.has("radius")) {
+                    if (b->shape.kind != ShapeKind::Circle) {
+                        throw arg_error("radius 只对圆形有效；当前形状是 box/triangle");
+                    }
+                    const double r = get_double(args, "radius");
+                    if (!(r > 0.0)) throw arg_error("radius 必须为正数");
+                    b->shape.radius = r;
+                }
+                if (args.is_object() && (args.has("width") || args.has("height"))) {
+                    if (b->shape.kind == ShapeKind::Circle) {
+                        throw arg_error("width/height 对圆形无效，请改 radius");
+                    }
+                    if (args.has("width")) {
+                        const double v = get_double(args, "width");
+                        if (!(v > 0.0)) throw arg_error("width 必须为正数");
+                        b->shape.half_w = v * 0.5;
+                    }
+                    if (args.has("height")) {
+                        const double v = get_double(args, "height");
+                        if (!(v > 0.0)) throw arg_error("height 必须为正数");
+                        b->shape.half_h = v * 0.5;
+                    }
+                }
+                if (args.is_object() && args.has("mass")) {
+                    if (!b->is_dynamic()) {
+                        throw arg_error("固定物体没有可改的质量（它对加速度无影响）");
+                    }
+                    const double m = get_double(args, "mass");
+                    if (!(m > 0.0)) throw arg_error("mass 必须为正数");
+                    b->mass = m;
+                }
+                if (args.is_object() && args.has("restitution")) {
+                    const double e = get_double(args, "restitution");
+                    if (e < 0.0 || e > 1.0) throw arg_error("restitution 应在 [0, 1]");
+                    b->material.restitution = e;
+                }
+                if (args.is_object() && args.has("friction_static")) {
+                    const double f = get_double(args, "friction_static");
+                    if (f < 0.0) throw arg_error("friction_static 不能为负");
+                    b->material.friction_static = f;
+                }
+                if (args.is_object() && args.has("friction_kinetic")) {
+                    const double f = get_double(args, "friction_kinetic");
+                    if (f < 0.0) throw arg_error("friction_kinetic 不能为负");
+                    b->material.friction_kinetic = f;
+                }
+
+                // ── 固定 / 解除固定 已在函数开头处理 ─────────────────────────
 
                 // 拖拽/编辑后不要残留上一帧的力与冲量，否则显示会闪一下旧值
                 b->clear_accumulators();
@@ -376,6 +445,8 @@ void register_all() {
                 return out;
             },
             "{id: int, x?: number, y?: number, angle?: number, vx?: number, vy?: number, "
+            "radius?: number, width?: number, height?: number, mass?: number, "
+            "restitution?: number, friction_static?: number, friction_kinetic?: number, "
             "static?: bool}"));
 
     // ── world_add_spring ───────────────────────────────────────────────────
