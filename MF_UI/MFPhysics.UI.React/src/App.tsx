@@ -262,7 +262,8 @@ export default function App() {
     placeBody(p.x, p.y);
   }, [addSpec, ground, placeBody]);
 
-  // ── 拖拽物体 ───────────────────────────────────────────────────────────  // 走 world_set_body（直接改位置），不是用弹簧/力去拉：
+  // ── 拖拽物体 ───────────────────────────────────────────────────────────
+  // 走 world_set_body（直接改位置），不是用弹簧/力去拉：
   // 拖拽是**编辑**操作，用物理去拉会让物体像果冻一样弹簧式跟随，
   // 而且松手后还带着速度飞出去。world_set_body 同时把速度清零。
   const dragBody = useCallback(
@@ -272,6 +273,38 @@ export default function App() {
         setLastError(errorText(env));
         return;
       }
+      refresh();
+    },
+    [refresh],
+  );
+
+  // 拖拽期间把物体设成**静态**：不积分、不受重力、不被挤压，受力面板随之清空。
+  // 松手时恢复它原本的动静状态。
+  //
+  // 记下原来的 kind 是必须的 —— 用户可能拖的就是一个本来就"固定"的物体，
+  // 松手时不能把它变成动态（那会凭空解除用户设的固定）。
+  const dragWasStatic = useRef(false);
+
+  const dragStart = useCallback(
+    (id: number) => {
+      const b = bodies.find((x) => x.id === id);
+      dragWasStatic.current = b?.kind === "static";
+      const env = engineCall("world_set_body", { id, static: true });
+      if (env.isError) setLastError(errorText(env));
+      refresh();
+    },
+    [bodies, refresh],
+  );
+
+  const dragEnd = useCallback(
+    (id: number) => {
+      const env = engineCall("world_set_body", {
+        id,
+        static: dragWasStatic.current,
+        vx: 0,
+        vy: 0,
+      });
+      if (env.isError) setLastError(errorText(env));
       refresh();
     },
     [refresh],
@@ -554,6 +587,8 @@ export default function App() {
           onSelect={setSelectedId}
           onPlace={placeBody}
           onDragBody={dragBody}
+          onDragStart={dragStart}
+          onDragEnd={dragEnd}
           showVelocity={showVelocity}
           showForces={showForces}
         />

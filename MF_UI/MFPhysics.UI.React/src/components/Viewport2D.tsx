@@ -28,6 +28,10 @@ type Props = {
   onPlace: (x: number, y: number) => void;
   /** 拖拽物体：把 id 移到世界坐标 (x, y)。 */
   onDragBody: (id: number, x: number, y: number) => void;
+  /** 开始拖拽（引擎侧应把物体"拿住"：不受力、不积分）。 */
+  onDragStart: (id: number) => void;
+  /** 松开（恢复受力）。 */
+  onDragEnd: (id: number) => void;
   showVelocity: boolean;
   showForces: boolean;
 };
@@ -79,6 +83,8 @@ export default function Viewport2D({
   onSelect,
   onPlace,
   onDragBody,
+  onDragStart,
+  onDragEnd,
   showVelocity,
   showForces,
 }: Props) {
@@ -182,6 +188,9 @@ export default function Viewport2D({
           oy: target ? w.y - target.y : 0,
         };
         onSelect(hit);
+        // 通知上层"这个物体被抓住了"：引擎侧会把它变成静态，
+        // 拖拽期间不受重力、不被挤压，受力面板也随之清空。
+        onDragStart(hit);
         return;
       }
 
@@ -214,9 +223,11 @@ export default function Viewport2D({
 
   const onPointerUp = useCallback(
     (e: React.PointerEvent<HTMLCanvasElement>) => {
-      // 拖拽结束：交给引擎 settle，不做别的（选中已在 pointerdown 时完成）
+      // 拖拽结束：让引擎把物体放回去（恢复受力），选中已在 pointerdown 时完成
       if (dragBodyRef.current) {
+        const id = dragBodyRef.current.id;
         dragBodyRef.current = null;
+        onDragEnd(id);
         return;
       }
 
