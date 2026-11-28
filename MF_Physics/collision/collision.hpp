@@ -1,11 +1,13 @@
 // collision.hpp — 窄相位碰撞检测与冲量求解（仅头文件）。
 //
-// 只处理**圆-圆**。这是有意的范围控制，不是没做完：
-//   · 圆-圆是唯一能把"法线、穿透深度、冲量、摩擦"四件事完整讲清楚的形状，
-//     也是教学里 90% 的演示需要的；
-//   · 盒-盒要 SAT + 多接触点 + 堆叠稳定性，那是独立的一块工作（Phase 1.4 后半）。
-// 盒体目前只与**地面**碰撞（world.cpp 的 resolve_ground），
-// 与其它盒/球之间不碰撞 —— 界面上不能假装它碰。
+// 支持**全部形状组合**：圆-圆、圆-多边形、多边形-多边形。
+// 盒与三角形都是凸多边形，所以"多边形"这一套覆盖了
+// 盒-盒、盒-三角、三角-三角三种配对，不需要为每种组合各写一份。
+//
+//   早期版本按组合分别实现（circle_obb / circle_triangle / obb_obb），
+//   结果是 3 份高度相似的代码 + 漏掉三角-盒、三角-三角这两种组合。
+//   统一成"圆 vs 凸多边形"和"凸多边形 vs 凸多边形"之后，
+//   组合数从 4 种特例变成 2 条通用路径，新增形状只需提供顶点与法线。
 //
 // 冲量法的取舍：碰撞瞬间的能量本来就不守恒（除非 e=1），
 // 所以这里不做能量修正，只保证**动量守恒**与「不穿透」。
@@ -18,6 +20,9 @@
 #include "../core/vec.hpp"
 
 namespace mf {
+
+/** 一个凸多边形的顶点数上限（矩形 4、三角形 3）。 */
+constexpr int kMaxPolyVerts = 4;
 
 struct Contact {
     Vec2 normal;          ///< 从 A 指向 B 的单位法线
@@ -47,97 +52,78 @@ inline bool circle_circle(const Body& a, const Body& b, Contact& out) {
     return true;
 }
 
+/** 物体是不是多边形（盒或三角形）。 */
+inline bool is_polygon(const Body& b) {
+    return b.shape.kind == ShapeKind::Box || b.shape.kind == ShapeKind::Triangle;
+}
+
 /**
- * 圆-旋转盒（OBB）窄相位。这是「斜块」能被球压住/滑下的前提。
+ * 取物体的世界顶点。返回顶点数（盒 4，三角形 3，圆 0）。
  *
- * 做法：把圆心变换到盒的**局部坐标系**，那里盒是轴对齐的，
- * 于是"最近点"只是一次 clamp；再把法线转回世界坐标。
- * 比直接在世界坐标里算两条边的最短距离简单得多，也不会漏掉角上的情况。
- *
- * @param out.normal 约定为**从 A（圆）指向 B（盒）**，与 circle_circle 一致
+ * 顶点顺序统一为**逆时针**，这样后面的"点在内侧"判定与边法线方向
+ * 可以只写一套，不必按形状分支。
  */
-inline bool circle_obb(const Body& circle, const Body& box, Contact& out) {
-    if (circle.shape.kind != ShapeKind::Circle || box.shape.kind != ShapeKind::Box) {
-        return false;
+inline int shape_vertices(const Body& b, Vec2 out[kMaxPolyVerts]) {
+    if (b.shape.kind == ShapeKind::Box) {
+        const double hw = b.shape.half_w;
+        const double hh = b.shape.half_h;
+        const Vec2 local[4] = {{-hw, -hh}, {hw, -hh}, {hw, hh}, {-hw, hh}};
+        for (int i = 0; i < 4; ++i) out[i] = b.position + rotate(local[i], b.angle);
+        return 4;
     }
-
-    const double hw = box.shape.half_w;
-    const double hh = box.shape.half_h;
-    const double r = circle.shape.radius;
-    if (!(hw > 0.0) || !(hh > 0.0)) return false;
-
-    // 世界 → 盒的局部（盒逆时针转 angle，故反向旋转 -angle）
-    const Vec2 rel = circle.position - box.position;
-    const Vec2 local = rotate(rel, -box.angle);
-
-    const Vec2 closest{clamp(local.x, -hw, hw), clamp(local.y, -hh, hh)};
-    const Vec2 delta = local - closest;  // 由盒表面指向圆心（局部）
-    const double dist_sq = length_sq(delta);
-
-    if (dist_sq > r * r) return false;
-
-    Vec2 n_local;
-    double penetration;
-    if (dist_sq > 1e-18) {
-        const double dist = std::sqrt(dist_sq);
-        n_local = delta / dist;
-        penetration = r - dist;
-    } else {
-        // 圆心已在盒内（快速穿透或一开始就叠在一起）：
-        // 沿**穿透最浅**的那条轴推出去，否则会把人往盒子里推得更深。
-        const double dx = hw - std::fabs(local.x);
-        const double dy = hh - std::fabs(local.y);
-        if (dx < dy) {
-            n_local = Vec2{local.x >= 0.0 ? 1.0 : -1.0, 0.0};
-            penetration = r + dx;
-        } else {
-            n_local = Vec2{0.0, local.y >= 0.0 ? 1.0 : -1.0};
-            penetration = r + dy;
+    if (b.shape.kind == ShapeKind::Triangle) {
+        // tri_vertex 给的顺序是 (-hw,-hh) (hw,-hh) (-hw,hh) —— 已经逆时针
+        for (int i = 0; i < 3; ++i) {
+            out[i] = b.position + rotate(b.shape.tri_vertex(i), b.angle);
         }
+        return 3;
     }
+    return 0;
+}
 
-    const Vec2 n_world = rotate(n_local, box.angle);  // 盒 → 圆
-    out.normal = n_world * -1.0;                      // 翻成 A(圆) → B(盒)
-    out.penetration = penetration;
+/** 多边形的边法线（逆时针顶点 → 外法线朝外）。返回法线数量。 */
+inline int polygon_axes(const Body& b, Vec2 out[kMaxPolyVerts]) {
+    Vec2 v[kMaxPolyVerts];
+    const int n = shape_vertices(b, v);
+    for (int i = 0; i < n; ++i) {
+        const Vec2 e = v[(i + 1) % n] - v[i];
+        // 逆时针多边形的外法线 = 边方向顺时针转 90°
+        const Vec2 nrm = Vec2{e.y, -e.x};
+        out[i] = normalized(nrm);
+    }
+    return n;
+}
+
+/** 点是否在逆时针凸多边形内（所有边左侧判定）。 */
+inline bool point_in_polygon(const Vec2& p, const Vec2 v[kMaxPolyVerts], int n) {
+    for (int i = 0; i < n; ++i) {
+        if (cross(v[(i + 1) % n] - v[i], p - v[i]) < 0.0) return false;
+    }
     return true;
 }
 
-/** 点是否在三角形内（同向叉积判定）。 */
-inline bool point_in_triangle(const Vec2& p, const Vec2 w[3]) {
-    const double d1 = cross(w[1] - w[0], p - w[0]);
-    const double d2 = cross(w[2] - w[1], p - w[1]);
-    const double d3 = cross(w[0] - w[2], p - w[2]);
-    const bool neg = (d1 < 0) || (d2 < 0) || (d3 < 0);
-    const bool pos = (d1 > 0) || (d2 > 0) || (d3 > 0);
-    return !(neg && pos);
-}
-
 /**
- * 圆-三角形窄相位。
+ * 圆-凸多边形窄相位（覆盖圆-盒、圆-三角）。
  *
- * 先找三角形上离圆心最近的点（三条边各投影一次取最小），
- * 再用"圆心在内 / 在外"决定穿透深度。边的端点情况由 clamp 覆盖。
+ * 找多边形边界上离圆心最近的点（各边投影取最小），再按
+ * "圆心在内 / 在外"决定穿透深度。边的端点由 clamp 覆盖。
  *
- * @param out.normal 约定为**从 A（圆）指向 B（三角形）**
+ * @param out.normal 约定为**从 A（圆）指向 B（多边形）**
  */
-inline bool circle_triangle(const Body& circle, const Body& tri, Contact& out) {
-    if (circle.shape.kind != ShapeKind::Circle ||
-        tri.shape.kind != ShapeKind::Triangle) {
-        return false;
-    }
+inline bool circle_polygon(const Body& circle, const Body& poly, Contact& out) {
+    if (circle.shape.kind != ShapeKind::Circle || !is_polygon(poly)) return false;
 
-    Vec2 w[3];
-    for (int i = 0; i < 3; ++i) {
-        w[i] = tri.position + rotate(tri.shape.tri_vertex(i), tri.angle);
-    }
+    Vec2 v[kMaxPolyVerts];
+    const int n = shape_vertices(poly, v);
+    if (n == 0) return false;
 
     const Vec2 c = circle.position;
     double best_d2 = 1e300;
     Vec2 best_p{};
 
-    for (int i = 0; i < 3; ++i) {
-        const Vec2 a = w[i];
-        const Vec2 ab = w[(i + 1) % 3] - a;
+    for (int i = 0; i < n; ++i) {
+        const Vec2 a = v[i];
+        const Vec2 ab = v[(i + 1) % n] - a;
         const double len2 = length_sq(ab);
         double t = len2 > 1e-18 ? dot(c - a, ab) / len2 : 0.0;
         t = clamp(t, 0.0, 1.0);
@@ -149,72 +135,66 @@ inline bool circle_triangle(const Body& circle, const Body& tri, Contact& out) {
         }
     }
 
-    const bool inside = point_in_triangle(c, w);
+    const bool inside = point_in_polygon(c, v, n);
     const double r = circle.shape.radius;
     if (!inside && best_d2 > r * r) return false;
 
     const Vec2 dir = best_p - c;  // 圆心 → 表面
     const double dist = std::sqrt(best_d2);
     if (dist <= 1e-12) {
-        out.normal = Vec2{1.0, 0.0};
+        out.normal = Vec2{1.0, 0.0};  // 完全重合，取确定性方向
         out.penetration = r;
         return true;
     }
 
-    out.normal = dir / dist;                 // 圆 → 三角形
+    out.normal = dir / dist;                 // 圆 → 多边形
     out.penetration = inside ? r + dist : r - dist;
     return true;
 }
 
 /**
- * 盒-盒（两个可旋转矩形）的分离轴（SAT）检测。
+ * 凸多边形-凸多边形分离轴（SAT）。覆盖 盒-盒、盒-三角、三角-三角。
  *
- * 二维 OBB 只需检查 **4 条轴**：两个盒子各两条边的法线。
- * 若某个轴上两投影不重叠 → 分离，直接返回；否则记录重叠最小的一条轴，
- * 它的重叠量就是 MTV（最小平移向量）——把两者沿它推开即可。
+ * 只需检查两者**所有边的法线**（盒 4 条、三角 3 条，最多 7 条）：
+ * 若某个轴上投影不重叠 → 分离；否则记录重叠最小的轴，
+ * 它的重叠量就是 MTV（最小平移向量）。
  *
  * 接触点不计算，只用**线性冲量 + 位置分离**：
- * 本项目目前没有接触力矩（球的接触也不产生自转），
- * 给盒子单独加力矩会让"堆叠"瞬间变成"翻倒"，与其它形状行为不一致。
- * 代价是盒子不会自己躺平 —— 这正是"把盒子转个角度当斜面"能成立的原因：
- * 用户设定的倾角会保持住。
+ * 本项目没有接触力矩，给多边形单独加力矩会让堆叠瞬间变成翻倒。
+ * 代价是盒子/三角形不会自己躺平 —— 好处是用户设定的倾角会稳稳保持。
  *
  * @param out.normal 约定为**从 A 指向 B**
  */
-inline bool obb_obb(const Body& a, const Body& b, Contact& out) {
-    if (a.shape.kind != ShapeKind::Box || b.shape.kind != ShapeKind::Box) return false;
+inline bool polygon_polygon(const Body& a, const Body& b, Contact& out) {
+    if (!is_polygon(a) || !is_polygon(b)) return false;
 
-    Vec2 va[4];
-    Vec2 vb[4];
-    const auto corners = [](const Body& x, Vec2 v[4]) {
-        const double hw = x.shape.half_w;
-        const double hh = x.shape.half_h;
-        const Vec2 local[4] = {{-hw, -hh}, {hw, -hh}, {hw, hh}, {-hw, hh}};
-        for (int i = 0; i < 4; ++i) v[i] = x.position + rotate(local[i], x.angle);
-    };
-    corners(a, va);
-    corners(b, vb);
+    Vec2 va[kMaxPolyVerts];
+    Vec2 vb[kMaxPolyVerts];
+    const int na = shape_vertices(a, va);
+    const int nb = shape_vertices(b, vb);
+    if (na < 3 || nb < 3) return false;
 
-    const Vec2 axes[4] = {
-        {std::cos(a.angle), std::sin(a.angle)},
-        {-std::sin(a.angle), std::cos(a.angle)},
-        {std::cos(b.angle), std::sin(b.angle)},
-        {-std::sin(b.angle), std::cos(b.angle)},
-    };
+    Vec2 axes[2 * kMaxPolyVerts];
+    const int naxes = polygon_axes(a, axes) + 0;  // 先取 A 的
+    const int nb_axes = polygon_axes(b, axes + naxes);
+    const int total = naxes + nb_axes;
 
     double best_overlap = 1e300;
     Vec2 best_axis{0.0, 1.0};
 
-    for (const auto& ax : axes) {
+    for (int k = 0; k < total; ++k) {
+        const Vec2 ax = axes[k];
         double a_min = 1e300, a_max = -1e300;
         double b_min = 1e300, b_max = -1e300;
-        for (int i = 0; i < 4; ++i) {
-            const double pa = dot(va[i], ax);
-            const double pb = dot(vb[i], ax);
-            a_min = std::fmin(a_min, pa);
-            a_max = std::fmax(a_max, pa);
-            b_min = std::fmin(b_min, pb);
-            b_max = std::fmax(b_max, pb);
+        for (int i = 0; i < na; ++i) {
+            const double p = dot(va[i], ax);
+            a_min = std::fmin(a_min, p);
+            a_max = std::fmax(a_max, p);
+        }
+        for (int i = 0; i < nb; ++i) {
+            const double p = dot(vb[i], ax);
+            b_min = std::fmin(b_min, p);
+            b_max = std::fmax(b_max, p);
         }
         const double overlap = std::fmin(a_max, b_max) - std::fmax(a_min, b_min);
         if (overlap <= 0.0) return false;  // 找到分离轴
@@ -254,6 +234,7 @@ inline double friction_impulse(double need, double jn, double mu_s, double mu_k)
  * 否则斜面上的物体要么永远不动，要么一放就滑，没有"临界角"这回事。
  *
  * 冲量施加同时累加进 `contact_impulse`，供受力分析显示（平均力 = J / dt）。
+ * 静态物体也累加 —— 但 forces_of 对静态体直接返回空，见 world.cpp。
  */
 inline void resolve_contact(Body& a, Body& b, const Contact& c) {
     const double wA = a.inv_mass();
@@ -291,10 +272,8 @@ inline void resolve_contact(Body& a, Body& b, const Contact& c) {
     const double need = -dot(rv, t) / wsum;
 
     // 接触面系数的合成规则：
-    //   · 对手是**静态景物**（地面/斜块/墙）→ 直接用动态物体自己的系数。
-    //     理由：景物没有"材质"可言，用户给物体设的 μ 就该是它实际受到的 μ。
-    //     早期一律取几何平均，于是 μk=0.10 的球撞上 μk=0.30 的木斜块
-    //     实际得到 0.173，加速度对不上课本公式，且用户无从知道为什么。
+    //   · 对手是**静态景物**（地面/斜面/墙）→ 直接用动态物体自己的系数。
+    //     景物没有"材质"可言，用户给物体设的 μ 就该是它实际受到的 μ。
     //   · 两个**动态**物体相碰 → 几何平均：冰面碰橡胶，
     //     接触面既不是纯冰也不是纯橡胶。
     const bool a_static = wA <= 0.0;

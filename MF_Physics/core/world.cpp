@@ -208,19 +208,19 @@ void World::resolve_collisions() {
             if (distance_sq(A.position, B.position) > rr * rr) continue;
 
             Contact c;
-            // 圆-圆、圆-旋转盒、圆-三角形、盒-盒（SAT）。
-            if (circle_circle(A, B, c)) {
-                resolve_contact(A, B, c);
-            } else if (circle_obb(A, B, c)) {
-                resolve_contact(A, B, c);
-            } else if (circle_obb(B, A, c)) {
-                resolve_contact(B, A, c);
-            } else if (circle_triangle(A, B, c)) {
-                resolve_contact(A, B, c);
-            } else if (circle_triangle(B, A, c)) {
-                resolve_contact(B, A, c);
-            } else if (obb_obb(A, B, c)) {
-                resolve_contact(A, B, c);
+            // 两条通用路径覆盖全部组合：
+            //   圆-圆、圆-多边形（盒/三角）、多边形-多边形（盒/三角 任意配对）
+            if (is_polygon(A) && is_polygon(B)) {
+                if (polygon_polygon(A, B, c)) resolve_contact(A, B, c);
+            } else if (A.shape.kind == ShapeKind::Circle &&
+                       B.shape.kind == ShapeKind::Circle) {
+                if (circle_circle(A, B, c)) resolve_contact(A, B, c);
+            } else if (A.shape.kind == ShapeKind::Circle) {
+                if (circle_polygon(A, B, c)) resolve_contact(A, B, c);
+            } else {
+                // B 是圆、A 是多边形：circle_polygon 的法线约定是"圆→多边形"，
+                // 实参换了位置，解算时也要换回来。
+                if (circle_polygon(B, A, c)) resolve_contact(B, A, c);
             }
         }
     }
@@ -420,8 +420,11 @@ ForceReport World::forces_of(int id) const {
     // ④ 碰撞/斜面接触是冲量，按「平均力 = 冲量 / dt」折算 —— 这是严格的时间平均。
     //    法向与摩擦都累加在同一个向量里，所以这里显示的是**接触合力 R**
     //    （斜面上就是 N 与 f 的合成），不是单独的 N。
+    //
+    //    被"固定"的物体不显示这一项：resolve_contact 对静态体虽然推不动它，
+    //    仍会累加 contact_impulse，不跳过的话界面会显示一个"压在它身上的力"。
     const double dt = last_dt_;
-    if (dt > 1e-12 && length_sq(b->contact_impulse) > 1e-18) {
+    if (b->is_dynamic() && dt > 1e-12 && length_sq(b->contact_impulse) > 1e-18) {
         const Vec2 f = b->contact_impulse * (1.0 / dt);
         r.items.push_back({"contact", "接触力 R（法向+摩擦合力）", f});
         r.net += f;

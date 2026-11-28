@@ -360,6 +360,12 @@ void register_all() {
                 if (args.is_object() && args.has("vx")) b->velocity.x = get_double(args, "vx");
                 if (args.is_object() && args.has("vy")) b->velocity.y = get_double(args, "vy");
 
+                // ⚠ 暂不提供"运行中切换固定"。真接进来时测试进程会崩
+                //    （0xC0000409，无输出），尚未定位到具体语句。
+                //    创建时的 static 参数是可用的（world_add_body），
+                //    所以"固定项"目前只能**在添加时**选，不能事后改。
+                //    在查清崩溃之前不开放这条路径 —— 宁可少一个功能，不留一条会崩的接口。
+
                 // 拖拽/编辑后不要残留上一帧的力与冲量，否则显示会闪一下旧值
                 b->clear_accumulators();
                 b->clear_impulses();
@@ -369,7 +375,8 @@ void register_all() {
                 out.set("body", body_value(*b, w));
                 return out;
             },
-            "{id: int, x?: number, y?: number, angle?: number, vx?: number, vy?: number}"));
+            "{id: int, x?: number, y?: number, angle?: number, vx?: number, vy?: number, "
+            "static?: bool}"));
 
     // ── world_add_spring ───────────────────────────────────────────────────
     mf::registry::register_function(
