@@ -18,6 +18,7 @@ type DispatchFn = (name: string, argsJson: string) => string;
 /** 宿主注入的对象。字段全部可选 —— 未注入时不能假设它存在。 */
 type HostBridge = {
   Dispatch?: DispatchFn;
+  SaveText?: (name: string, content: string) => string;
 };
 
 /**
@@ -120,6 +121,42 @@ export function engineCall(
     return parsed as Envelope;
   }
   return { isError: true, value: "宿主返回的 JSON 不是 {isError, value} 信封" };
+}
+
+/**
+ * 把文本交给宿主落盘，返回 `{isError, value: 完整路径}`。
+ *
+ * 为什么不走浏览器下载：WebView2 里 blob 下载不弹保存框，
+ * 无 UI 的窗口里用户根本拿不到文件。宿主写 `exports/` 下，
+ * 返回值就是路径，用户可以直接打开。
+ */
+export function saveText(name: string, content: string): Envelope {
+  const b = hostBridge();
+  if (!b || typeof b.SaveText !== "function") {
+    return { isError: true, value: "宿主不支持导出（缺少 SaveText）" };
+  }
+  let raw: unknown;
+  try {
+    raw = b.SaveText(name, content);
+  } catch (e) {
+    return { isError: true, value: `导出失败: ${describe(e)}` };
+  }
+  if (typeof raw !== "string") {
+    return { isError: true, value: "宿主返回了非字符串结果" };
+  }
+  try {
+    const parsed = JSON.parse(raw) as unknown;
+    if (
+      parsed &&
+      typeof parsed === "object" &&
+      typeof (parsed as Record<string, unknown>).isError === "boolean"
+    ) {
+      return parsed as Envelope;
+    }
+  } catch {
+    /* 落到下面的统一错误 */
+  }
+  return { isError: true, value: "宿主返回的导出结果不是信封" };
 }
 
 /**

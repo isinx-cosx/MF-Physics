@@ -111,6 +111,20 @@ export const MODES: ModeSpec[] = [
       "world_add_constraint",
     ],
   },
+  {
+    id: "scn_incline",
+    label: "斜面（可调倾角）",
+    group: "场景",
+    desc: "三角形斜面 + 方块。改倾角立即重载：N 垂直斜面、f 沿斜面随之改变；超过临界角 atan(μs) 自动滑下。",
+    kind: "scenario",
+    scenario: "incline",
+    args: [
+      { key: "angle_deg", kind: "number", def: 30, label: "倾角 (°)" },
+      { key: "mu_s", kind: "number", def: 0.6, label: "静摩擦 μs" },
+      { key: "mu_k", kind: "number", def: 0.45, label: "动摩擦 μk" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
 
   // ── 世界控制 ───────────────────────────────────────────────────────────
   {

@@ -926,3 +926,19 @@ button:disabled {
 .btn-danger:hover {
   background: #c84137;
 }
+
+/* ── 记录 / 导出条 ─────────────────────────────────────────────────────── */
+
+.record-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 0 2px;
+}
+
+.record-hint {
+  font-size: 10px;
+  color: var(--text-dim);
+  font-family: var(--mono);
+}

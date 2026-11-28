@@ -73,7 +73,10 @@ function add(log: string[], body: Record<string, unknown>, note: string): string
   return null;
 }
 
-const SCENARIOS: Record<string, (log: string[]) => string | null> = {
+const SCENARIOS: Record<
+  string,
+  (log: string[], args: Record<string, number | boolean | string>) => string | null
+> = {
   free_fall(log) {
     const err = begin(log, WITH_GROUND);
     if (err) return err;
@@ -195,6 +198,78 @@ const SCENARIOS: Record<string, (log: string[]) => string | null> = {
   },
 
   /**
+   * 斜面：直角三角形 + 方块，倾角可调。
+   *
+   * 三角形是**静态**的。改倾角就整个重建场景 —— 因为 N 与 f 的方向由
+   * 接触面决定，接触面一变，受力分量必然跟着变。重建而不是"改角度"，
+   * 是为了避免三角形转动时把方块挤进/挤出，那会制造一次假的碰撞冲量。
+   */
+  incline(log, args) {
+    const angleDeg = Math.min(Math.max(Number(args["angle_deg"] ?? 30), 5), 75);
+    const muS = Math.max(0, Number(args["mu_s"] ?? 0.6));
+    const muK = Math.max(0, Number(args["mu_k"] ?? 0.45));
+    const th = (angleDeg * Math.PI) / 180;
+
+    const err = begin(log, WITH_GROUND);
+    if (err) return err;
+
+    // 底宽 6，高 = 6·tanθ；三角形参考点在中心，底边贴地 → 中心 y = h/2
+    const width = 6;
+    const height = width * Math.tan(th);
+    let e = add(
+      log,
+      {
+        shape: "triangle",
+        x: 0,
+        y: height / 2,
+        width,
+        height,
+        static: true,
+        material: "stone",
+      },
+      `静态三角形斜面：底宽 ${width} m、高 ${height.toFixed(2)} m（倾角 ${angleDeg.toFixed(1)}°）`,
+    );
+    if (e) return e;
+
+    // 斜边从 (w/2, 0) 升到 (−w/2, h)，外法线 = (sinθ, cosθ)
+    const nx = Math.sin(th);
+    const ny = Math.cos(th);
+    const bh = 0.3; // 方块半高
+
+    e = add(
+      log,
+      {
+        shape: "box",
+        x: nx * bh,
+        y: height / 2 + ny * bh,
+        width: 1.0,
+        height: 0.6,
+        angle: -th, // 底面与斜边平行
+        mass: 1,
+        material: "wood",
+        friction_static: muS,
+        friction_kinetic: muK,
+        restitution: 0,
+        linear_damping: 0,
+      },
+      `方块 1.0×0.6 m，μs=${muS}，μk=${muK}`,
+    );
+    if (e) return e;
+
+    const tanT = Math.tan(th);
+    const critical = (Math.atan(muS) * 180) / Math.PI;
+    log.push(
+      `临界角 atan(μs) = ${critical.toFixed(1)}°，当前 ${angleDeg.toFixed(1)}° → ` +
+        (tanT <= muS
+          ? "静摩擦足够，方块站住（静摩擦平衡重力分力）"
+          : "重力分力超过最大静摩擦，方块会滑下"),
+    );
+    const aSlip = 9.81 * (Math.sin(th) - muK * Math.cos(th));
+    log.push(`若滑动：a = g(sinθ − μk·cosθ) = ${aSlip.toFixed(3)} m/s²`);
+    return null;
+  },
+
+  /**
    * 单摆：绳长 4 m，从水平位置释放。
    *
    * 必须是**距离约束**而不是硬弹簧：弹簧会伸缩，那叫弹簧摆，周期是错的。
@@ -228,14 +303,17 @@ export function hasScenario(id: string): boolean {
   return Object.prototype.hasOwnProperty.call(SCENARIOS, id);
 }
 
-export function runScenario(id: string): ScenarioResult {
+export function runScenario(
+  id: string,
+  args: Record<string, number | boolean | string> = {},
+): ScenarioResult {
   const fn = SCENARIOS[id];
   if (!fn) {
     return { ok: false, log: [], error: `未知场景：${id}` };
   }
   const log: string[] = [];
   try {
-    const error = fn(log);
+    const error = fn(log, args);
     return error ? { ok: false, log, error } : { ok: true, log };
   } catch (e) {
     return { ok: false, log, error: String(e) };

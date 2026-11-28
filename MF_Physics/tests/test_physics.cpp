@@ -764,6 +764,51 @@ void test_box_on_triangle_face() {
     check(dist > 0.20, "方块不应陷进三角形（法向距离 " + std::to_string(dist) + "）");
 }
 
+// ── ⑭ 静摩擦临界角：tanθ 超过 μs 才滑 ─────────────────────────────────────
+//
+// 这是"斜面 + 摩擦"最核心的一条判据，也是 μs 与 μk 必须分开的直接证据：
+// 临界角 θc = atan(μs)。μs = 0.6 → θc = 30.96°。
+// 用**方块**而不是球：球会滚，滚起来就没有"静止"这回事了。
+void test_static_friction_critical() {
+    auto speed_after = [](double deg, double mu_s) -> double {
+        const double pi = 3.14159265358979323846;
+        const double th = deg * pi / 180.0;
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+
+        char b[448];
+        std::snprintf(b, sizeof(b),
+                      R"({"shape":"box","x":0,"y":3,"width":12,"height":0.4,)"
+                      R"("angle":%.7f,"static":true,"material":"wood"})",
+                      th);
+        call("world_add_body", b);
+
+        // 方块底面与斜面平行，贴着放
+        const double nx = -std::sin(th);
+        const double ny = std::cos(th);
+        std::snprintf(b, sizeof(b),
+                      R"({"shape":"box","x":%.6f,"y":%.6f,"width":0.8,"height":0.5,)"
+                      R"("angle":%.7f,"mass":2,"material":"steel",)"
+                      R"("friction_static":%.3f,"friction_kinetic":%.3f,)"
+                      R"("restitution":0,"linear_damping":0})",
+                      nx * 0.45, 3.0 + ny * 0.45, th, mu_s, mu_s * 0.8);
+        call("world_add_body", b);
+
+        for (int i = 0; i < 500; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+        const Value st = call("world_state", "{}");
+        const Value& s = val(st)["bodies"].at(1);
+        return std::hypot(s["vx"].as_double(), s["vy"].as_double());
+    };
+
+    const double v_below = speed_after(20.0, 0.6);  // tan20° = 0.364 < 0.6
+    const double v_above = speed_after(40.0, 0.6);  // tan40° = 0.839 > 0.6
+
+    check(v_below < 0.05, "θ=20° < 临界角 31.0°：方块应被静摩擦钉住（实际 v=" +
+                              std::to_string(v_below) + " m/s）");
+    check(v_above > 0.5, "θ=40° > 临界角 31.0°：方块应滑下（实际 v=" +
+                              std::to_string(v_above) + " m/s）");
+}
+
 }  // namespace
 
 int main() {
@@ -780,6 +825,7 @@ int main() {
     test_rolling_and_tumbling();
     test_stacking_and_rolling_resistance();
     test_box_on_triangle_face();
+    test_static_friction_critical();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

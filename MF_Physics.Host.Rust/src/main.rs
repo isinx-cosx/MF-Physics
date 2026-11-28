@@ -48,6 +48,11 @@ const MF_SPEC: &[MethodSpec] = &[
     MethodSpec { name: "Version", params: &[], ret: RetKind::Str },
     MethodSpec { name: "FunctionExists", params: &["name"], ret: RetKind::Bool },
     MethodSpec { name: "EngineInfo", params: &[], ret: RetKind::Str },
+    // 导出：前端把 CSV 文本交上来，宿主写到 exports/ 下并返回完整路径。
+    // ⚠ 必须同时登记在这里和 handlers.rs 的 match 里 ——
+    //    这里缺席时 GetIDsOfNames 直接返回 DISP_E_UNKNOWNNAME，
+    //    JS 侧看到的是 "未知名称 (0x80020006)"，而不是一个可读的错误。
+    MethodSpec { name: "SaveText", params: &["name", "content"], ret: RetKind::Str },
 ];
 
 const HOST_OBJECTS: &[(&str, &[MethodSpec])] = &[("mf", MF_SPEC)];

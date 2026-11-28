@@ -42,9 +42,42 @@ import type {
   StepReport,
 } from "./lib/engine/types";
 import { runScenario, seedIfEmpty } from "./lib/engine/scenarios";
-import { engineCall, errorText } from "./lib/bridge";
+import { engineCall, errorText, saveText } from "./lib/bridge";
 
 const DEFAULT_GROUND: GroundInfo = { enabled: true, y: 0 };
+
+/**
+ * 把一帧里某个刚体的运动量与受力分量拼成一行 CSV。
+ *
+ * 放成模块级函数而不是组件内联：它在**帧循环**里每帧调用，
+ * 内联会随组件重建而重建，白白增加闭包分配。
+ */
+function csvRow(step: number, time: number, b: BodySnapshot): string {
+  const fs = b.forces ?? [];
+  const n = fs.find((f) => f.name === "normal");
+  const fr = fs.find((f) => f.name === "friction");
+  const num = (v: number | undefined) =>
+    Number.isFinite(v) ? (v as number).toFixed(4) : "0";
+
+  return [
+    step,
+    time.toFixed(4),
+    b.id,
+    b.shape ?? "",
+    num(b.x),
+    num(b.y),
+    num(b.vx),
+    num(b.vy),
+    num(b.angle),
+    num(b.angularVelocity),
+    num(n?.magnitude),
+    num(n?.fx),
+    num(n?.fy),
+    num(fr?.magnitude),
+    num(fr?.fx),
+    num(fr?.fy),
+  ].join(",");
+}
 
 export default function App() {
   const [status, setStatus] = useState<EngineStatus>(() => probeEngine());
@@ -138,7 +171,7 @@ export default function App() {
   // ── 执行当前模式 ───────────────────────────────────────────────────────
   const runSelected = useCallback(() => {
     if (mode.kind === "scenario" && mode.scenario) {
-      const r = runScenario(mode.scenario);
+      const r = runScenario(mode.scenario, argValues);
       setLog(r.log);
       if (!r.ok) setLastError(r.error ?? "场景加载失败");
       else setLastError(null);
@@ -275,6 +308,54 @@ export default function App() {
     refresh();
   }, [selectedId, refresh]);
 
+  // ── 数据记录与 CSV 导出 ────────────────────────────────────────────────
+  //
+  // 记录发生在**帧循环里**：每推进若干步就抓一帧世界状态，把每个刚体的
+  // 运动量与受力分量写一行。不做"导出时重跑一遍"—— 那会破坏用户当前的场景，
+  // 而且重跑得到的轨迹和屏幕上看到的未必一致。
+  const recRows = useRef<string[]>([]);
+  const recordingRef = useRef(false);
+  const [recording, setRecording] = useState(false);
+  const [recCount, setRecCount] = useState(0);
+
+  const startRecording = useCallback(() => {
+    recRows.current = [];
+    setRecCount(0);
+    setRecording(true);
+    recordingRef.current = true;
+    setLog((prev) => [...prev, "开始记录：每帧一行，停止时导出 CSV"]);
+  }, []);
+
+  const stopAndExport = useCallback(() => {
+    recordingRef.current = false;
+    setRecording(false);
+
+    const rows = recRows.current;
+    if (rows.length === 0) {
+      setLastError("没有记录到数据：先点「播放」或「单步」再停止导出。");
+      return;
+    }
+
+    const header = [
+      "# MF-Physics 数据导出",
+      `# 场景: ${mode.label} (${mode.id})`,
+      `# 参数: ${JSON.stringify(argValues)}`,
+      `# dt=${dt}s  子步=${substeps}  行数=${rows.length}`,
+      "# 单位: m / kg / s / N；角度 rad；N 为垂直接触面的支持力，f 为沿接触面的摩擦力",
+      "step,time,id,shape,x,y,vx,vy,angle,omega,N_mag,Nx,Ny,f_mag,fx,fy",
+    ].join("\n");
+
+    const name = `mfphysics-${new Date().toISOString().replace(/[:.]/g, "-")}.csv`;
+    const env = saveText(name, header + "\n" + rows.join("\n") + "\n");
+    if (env.isError) {
+      setLastError(errorText(env));
+      return;
+    }
+    setLog((prev) => [...prev, `已导出 ${rows.length} 行 → ${String(env.value)}`]);
+    setLastError(null);
+    setRecCount(rows.length);
+  }, [mode.label, mode.id, argValues, dt, substeps]);
+
   // ── 帧循环 ─────────────────────────────────────────────────────────────
   //
   // 用累加器把"墙钟经过的时间"换算成"要推进几个固定步长"。
@@ -319,6 +400,15 @@ export default function App() {
         const snap = asWorldSnapshot(st.value);
         setBodies(snap.bodies);
         if (snap.ground) setGround(snap.ground);
+
+        if (recordingRef.current) {
+          const stepNo = lastReport?.step ?? 0;
+          const tNow = lastReport?.time ?? 0;
+          for (const b of snap.bodies) {
+            recRows.current.push(csvRow(stepNo, tNow, b));
+          }
+          setRecCount(recRows.current.length);
+        }
       }
       raf = requestAnimationFrame(loop);
     };
@@ -427,15 +517,30 @@ export default function App() {
                   type={a.kind === "number" || a.kind === "int" ? "number" : "text"}
                   step={a.kind === "int" ? 1 : "any"}
                   value={String(argValues[a.key] ?? "")}
-                  onChange={(e) =>
-                    setArgValues((prev) => ({
-                      ...prev,
-                      [a.key]:
-                        a.kind === "number" || a.kind === "int"
-                          ? Number(e.target.value)
-                          : e.target.value,
-                    }))
-                  }
+                  onChange={(e) => {
+                    const v =
+                      a.kind === "number" || a.kind === "int"
+                        ? Number(e.target.value)
+                        : e.target.value;
+                    const next = { ...argValues, [a.key]: v };
+                    setArgValues(next);
+
+                    // 场景参数一改就**立即重载** —— 斜面倾角这种参数，
+                    // 用户要的就是"拖动时 N 与 f 的方向跟着变"，
+                    // 让他再点一次「载入场景」等于把这个交互做废了。
+                    if (
+                      mode.kind === "scenario" &&
+                      mode.scenario &&
+                      modeReady(status, mode)
+                    ) {
+                      const r = runScenario(mode.scenario, next);
+                      setLog(r.log);
+                      setSelectedId(null);
+                      setReport(null);
+                      setLastError(r.ok ? null : (r.error ?? "场景加载失败"));
+                      refresh();
+                    }
+                  }}
                 />
               </label>
             ))}
@@ -475,6 +580,21 @@ export default function App() {
           stepIndex={report?.step}
           simTime={report?.time}
         />
+
+        <div className="record-bar">
+          <button
+            type="button"
+            className={recording ? "btn btn-danger" : "btn"}
+            onClick={recording ? stopAndExport : startRecording}
+            disabled={!stepReady}
+            title="记录逐帧运动与受力，导出 CSV 到 exe 同目录 exports/"
+          >
+            {recording ? `停止并导出（已记 ${recCount} 行）` : "开始记录"}
+          </button>
+          <span className="record-hint">
+            导出 CSV：step,time,id,x,y,vx,vy,angle,omega,N,f
+          </span>
+        </div>
       </main>
 
       <aside className="rightbar">

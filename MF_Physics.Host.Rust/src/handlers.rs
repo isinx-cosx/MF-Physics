@@ -109,7 +109,48 @@ fn mf(method: &str, args: &[Arg]) -> Ret {
         // 诊断：DLL 路径、是否加载成功、失败原因
         "EngineInfo" => Ret::Str(engine_info()),
 
+        // 导出：把前端拼好的文本（CSV）写到 exe 同目录的 exports/ 下。
+        //
+        // 为什么让宿主来写，而不是在页面里用 blob 下载：
+        // WebView2 里的 blob 下载不会弹保存框，用户拿不到文件（无 UI 的窗口
+        // 甚至连下载提示都没有）。落盘路径固定，返回值就是完整路径，用户直接可开。
+        "SaveText" => {
+            let name = arg_str(args, 0).unwrap_or("");
+            let content = arg_str(args, 1).unwrap_or("");
+            Ret::Str(save_text(name, content))
+        }
+
         other => Ret::Str(err_envelope(&format!("宿主对象 mf 没有方法 {other}"))),
+    }
+}
+
+/// 把文本写到 `exports/<name>`，返回 `{"isError":false,"value":"<完整路径>"}`。
+///
+/// 文件名只保留 ASCII 字母数字与 `._-`：导出接口是"用户可见的写文件入口"，
+/// 必须堵住 `../` 穿越与盘符注入，否则一个拼错的文件名就能写到任意位置。
+fn save_text(name: &str, content: &str) -> String {
+    let safe: String = name
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '.' || *c == '_' || *c == '-')
+        .collect();
+    if safe.is_empty() {
+        return err_envelope("导出文件名无效（只允许字母数字与 . _ -）");
+    }
+
+    let dir = logging::exe_dir().join("exports");
+    if let Err(e) = std::fs::create_dir_all(&dir) {
+        return err_envelope(&format!("无法创建导出目录：{e}"));
+    }
+
+    let path = dir.join(&safe);
+    match std::fs::write(&path, content.as_bytes()) {
+        Ok(_) => {
+            let mut out = String::from("{\"isError\":false,\"value\":");
+            push_json_str(&mut out, &path.to_string_lossy());
+            out.push('}');
+            out
+        }
+        Err(e) => err_envelope(&format!("写入失败：{e}")),
     }
 }
 
