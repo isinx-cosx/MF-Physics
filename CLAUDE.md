@@ -14,7 +14,7 @@
 |---|---|---|---|
 | 引擎 | **C++17 + MSVC** | `mf_physics.dll` | `MF_Physics/` |
 | 宿主 | **Rust 2024 + Tauri v2** | `mf-physics-host.exe` | `MF_Physics.Host.Rust/` |
-| 界面 | **TypeScript 5.9 + Vue 3.5 + Vite 6** | `dist/` | `MF_UI/MFPhysics.UI.Vue/` |
+| 界面 | **React 19 + TypeScript 5.9 + Vite 6** | `dist/` | `MF_UI/MFPhysics.UI.React/` |
 
 **数学计算委托**：`mf_mathematics.dll`（424 个 action）运行时动态加载，
 用于符号求导/积分、解方程、特征值、拟合。仿真主循环**不依赖**它。
@@ -53,11 +53,14 @@
 - `unsafe` 只在 FFI 边界使用，且必须写 `// SAFETY:` 注释说明依据。
 - 错误用 `Result<String>`（面向用户的中文消息）而不是 `anyhow` 外泄。
 
-### 3.3 TypeScript
+### 3.3 TypeScript / React
 - 严格模式（`"strict": true`），不使用 `any`；确需时写 `unknown` 再窄化。
-- 组件用 `<script setup lang="ts">` + Composition API。
+- 只用**函数组件 + Hooks**。唯一的 class 组件是错误边界
+  （`getDerivedStateFromError` 没有函数组件等价物）。
 - 命名：`camelCase` 变量/函数、`PascalCase` 组件与类型、`UPPER_SNAKE` 常量。
 - 逻辑代码放 `src/lib/`，组件只做渲染与事件绑定。
+- `engineCall` **永不 throw**：异常逃进 React 会变成整页白屏。
+- 跨语言返回值一律先 `unknown` 再窄化，不直接断言成业务类型。
 
 ---
 
@@ -115,7 +118,7 @@ Multifunctional-Physics/
 │   ├── celestial/  electromagnetism/  thermodynamics/   （Phase 3–4）
 │   └── tests/                   契约测试与探针
 ├── MF_Physics.Host.Rust/        Rust + Tauri 宿主
-├── MF_UI/MFPhysics.UI.Vue/      Vue 3 + TS 前端
+├── MF_UI/MFPhysics.UI.React/    React 19 + TS 前端
 ├── tools/                       构建脚本
 └── legacy_python/               已废弃的 Python 原型（只读参考）
 ```
@@ -149,6 +152,12 @@ tools\build-cl.bat clean
 
 # 引擎（正常桌面环境，走 CMake）
 tools\build-engine.bat clean
+
+# 前端
+cd MF_UI\MFPhysics.UI.React
+npm install --ignore-scripts       # 见 §11：安装脚本 spawn 会被沙箱拒绝
+npm run check:types                # 必须 TSC_EXIT=0
+npm run build                      # 必须生成 dist/ 且资源为相对路径 ./assets/
 
 # 验证
 MF_Physics\build\bin\test_contract.exe
@@ -207,6 +216,9 @@ MF_Physics\build\bin\probe_call.exe list_functions {}
 | `Value::operator[]` 缺键抛异常 | 进程崩溃而非返回错误信封 | 先 `has()` 再取，或用 `*_opt` 取值器 |
 | 零向量归一化 | 得到 NaN，几帧后全场爆炸 | `normalized()` 返回零向量 |
 | 角度无限增长 | 长跑后周期性事件判断失效 | `wrap_angle()` 规范到 (-π, π] |
+| npm 缓存写在用户目录 | `EPERM ... _cacache\tmp\***`，安装直接失败 | `npm install --cache <工作区内目录>` |
+| npm 安装脚本 `spawn` | `EPERM errno:-4048 syscall:'spawn'` | `npm install --ignore-scripts`（esbuild 二进制由平台包提供） |
+| esbuild / vite build 起子进程 | `spawn EPERM`，构建失败 | 受限环境无法绕过：需在正常桌面会话执行 `npm run build` |
 
 ---
 

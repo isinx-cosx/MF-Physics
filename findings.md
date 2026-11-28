@@ -131,6 +131,36 @@ Python 侧每帧调用 DLL 的 JSON 往返会成为瓶颈。
 
 ---
 
+## ADR-9：前端选 React 而非 Vue
+
+**决策**：React 19 + Vite 6 + TS 5.9，纯 React，不混装框架。
+目录 `MF_UI/MFPhysics.UI.React/`。
+
+**理由**：
+- 用户指定 React
+- 数学工程的 Vue/React 共存是**历史包袱**（绘图页后来重写成 React，
+  但外壳仍是 Vue）。新项目没有这个包袱，混装只会带来两套状态模型、
+  两份 bridge 实例、编译链双份插件
+- React 的显式数据流更契合本项目的形态：每帧一份全量快照，
+  `state` 直接覆盖，不需要 Vue 的响应式代理去猜哪些字段变了
+
+**被否决**：Vue 3（原 ARCHITECTURE.md 的初版选择）。
+**否决理由**：用户指定 React；且纯 React 比 Vue 外壳 + React 内嵌更简单。
+
+**继承自数学工程的两条教训**：
+1. `tsconfig.json` 的 `include` **只含 `src`**。`vite.config.ts` 在 Node 里跑，
+   一旦 `import "node:url"` 做路径别名，而项目没装 `@types/node`，
+   就会多一条永远为红的 TS2307 —— 一条永远失败的检查等于没有检查。
+   因此本项目的 `vite.config.ts` 刻意不 import 任何 node 内置模块。
+2. `base: "./"`。宿主经 WebView2 虚拟主机加载 `dist`，绝对路径会 404 → 白屏。
+
+**另一条独立决策**：`engineMap.ts` 的可用性由**引擎真实注册集**驱动
+（`selfCheck.ts` 比对 `list_functions`），而不是硬编码"已实现"标记。
+引擎补上 `world_*` 后界面无需改动即刻可用；引擎缺失时界面明确置灰
+而不是让用户点了没反应。
+
+---
+
 ## 技术选型
 
 | 领域 | 选择 | 替代方案 | 理由 |

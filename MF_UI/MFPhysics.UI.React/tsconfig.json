@@ -1,0 +1,36 @@
+{
+  /* 检查范围刻意**不含** vite.config.ts。
+   *
+   * 为什么：vite.config.ts 在 Node 里运行，容易被诱导去 import "node:url" /
+   * "node:path"（做路径别名时几乎必用）。本项目没有装 @types/node，一旦引入，
+   * `npm run check:types` 会稳定报一条 TS2307，把类型检查变成一条**必红的命令**
+   * —— 一条永远失败的检查等于没有检查（数学工程 BUGS.md B6 的结论）。
+   *
+   * 两条路二选一，别用 @ts-ignore / any 去糊：
+   *   · 想连 vite.config.ts 一起检查 -> npm i -D @types/node，再把
+   *     "vite.config.ts" 加进 include；
+   *   · 不检查 -> 就保持现在这样。vite 自己仍会跑 vite.config.ts，不受影响。
+   *
+   * 因此本项目的 vite.config.ts 刻意只 import "vite" 与 "@vitejs/plugin-react"，
+   * 不碰任何 node: 内置模块 —— 也就不需要路径别名。
+   */
+  "compilerOptions": {
+    "target": "ES2022",
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "jsx": "react-jsx",
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "esModuleInterop": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "noFallthroughCasesInSwitch": true,
+    "exactOptionalPropertyTypes": false,
+    "types": ["vite/client"]
+  },
+  "include": ["src"]
+}

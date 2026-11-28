@@ -28,6 +28,8 @@ node_modules/
 .pnpm-store/
 .vite/
 *.tsbuildinfo
+# npm 缓存被强制放进了工程内（沙箱不允许写用户目录缓存，见 CLAUDE.md §11）
+.npm-cache/
 
 # ══════════════════════════════════════════════════════════════════
 # Rust

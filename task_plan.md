@@ -61,13 +61,19 @@
 - [ ] `src/handlers.rs` — `Dispatch` / `DispatchJob`
 - [ ] `src/main.rs` / `src/logging.rs`
 
-### 1.7 前端 ⏳
-- [ ] `package.json` / `vite.config.ts` / `tsconfig.json`
-- [ ] `src/lib/bridge.ts` — `engineCall`，永不 throw
-- [ ] `src/lib/engine/engineMap.ts` — 模式名 → action 唯一真源
-- [ ] `src/components/Viewport2D.vue` — Canvas 2D + 相机变换 + 拾取
-- [ ] `src/components/Timeline.vue` — 播放/暂停/单步/倍速
-- [ ] `src/components/PropertyPanel.vue` — 质量/速度/材质编辑
+### 1.7 前端（React 19 + Vite 6 + TS 5.9）⏳
+- [x] `package.json` / `tsconfig.json` / `vite.config.ts`（`base:"./"`）
+- [x] `src/lib/bridge.ts` — `engineCall`，永不 throw，信封形状校验
+- [x] `src/lib/engine/types.ts` — 信封/快照类型 + `unknown` 安全窄化
+- [x] `src/lib/engine/engineMap.ts` — 模式名 → action 唯一真源（10 个模式）
+- [x] `src/lib/engine/selfCheck.ts` — 用 `list_functions` 双向对账
+- [x] `src/components/Viewport2D.tsx` — Canvas 2D + 相机 + 缩放/平移/拾取
+- [x] `src/components/Timeline.tsx` — 播放/暂停/单步/倍速
+- [x] `src/components/PropertyPanel.tsx` — 只读属性（待 `world_set_body`）
+- [x] `src/components/StatusBar.tsx` — 区分桥缺失/引擎不可达/未实现
+- [x] `src/styles/app.css` — 亮暗双主题
+- [x] 构建验证：`TSC_EXIT=0`，`vite build` 37 模块，`dist` 资源相对路径
+- [ ] WebView2 内真实渲染验证（需 Rust 宿主跑起来后做）
 
 ### 1.8 预置场景 + 端到端验证 ⏳
 - [ ] 场景 1：自由落体（能量守恒断言）

@@ -1,6 +1,6 @@
 # Multifunctional-Physics — 架构设计
 
-> 技术栈：**C++17 物理引擎** · **Rust + Tauri v2 宿主** · **Vue 3 + TypeScript 界面**
+> 技术栈：**C++17 物理引擎** · **Rust + Tauri v2 宿主** · **React 19 + TypeScript 界面**
 >
 > 本文是唯一真源。凡与 `task_plan.md` / `findings.md` 冲突，以本文为准
 > （那两份文件记录的是已废弃的 Python/PySide6 方案）。
@@ -15,7 +15,7 @@
 |---|---|---|
 | 引擎 | `MF_Mathematics/` → `mf_mathematics.dll` | `MF_Physics/` → `mf_physics.dll` |
 | 宿主 | `MFMath.Host.Rust/` | `MF_Physics.Host.Rust/` |
-| 前端 | `MF_UI/MFMath.UI.Vue/` | `MF_UI/MFPhysics.UI.Vue/` |
+| 前端 | `MF_UI/MFMath.UI.Vue/` | `MF_UI/MFPhysics.UI.React/` |
 
 **相同**：C ABI 形状、注册表模式、JSON 信封、Rust FFI 加载方式、Tauri 配置形状。
 **不同**：物理引擎有**状态**（World 跨调用存活），数学引擎是纯函数。
@@ -149,26 +149,55 @@ type FnCall   = unsafe extern "C" fn(*const c_char, *const c_char, *mut c_char, 
 
 ---
 
-## 4. 前端（`MF_UI/MFPhysics.UI.Vue/`）
+## 4. 前端（`MF_UI/MFPhysics.UI.React/`）
 
-Vue 3.5 + Vite 6 + TS 5.9，**不做 React 混装**（数学工程混装是因为绘图页历史包袱，
-新项目没有这个包袱）。
+**React 19 + Vite 6 + TS 5.9**。纯 React，不做框架混装 ——
+数学工程之所以 Vue/React 共存，是因为绘图页有历史包袱；新项目没有。
 
 | 目录 | 内容 |
 |---|---|
-| `src/lib/bridge.ts` | `hostObjects.sync.mf` 取值 + `engineCall` + 异常包成 `{isError:true}` |
-| `src/lib/engine/engineMap.ts` | 中文模式名 → `{fn, module, args}`，**唯一真源** |
-| `src/lib/engine/calcArgs.ts` | 文本 → JSON 参数转换 |
-| `src/components/Viewport2D.vue` | Canvas 2D 绘制 + 相机变换 + 拾取 |
-| `src/components/Timeline.vue` | 播放/暂停/单步/倍速 |
-| `src/components/PropertyPanel.vue` | 选中物体的质量/速度/材质 |
-| `src/views/` | 各学科页 |
+| `src/lib/bridge.ts` | `hostObjects.sync.mf.Dispatch` 取值 + `engineCall`，异常一律包成 `{isError:true}` |
+| `src/lib/engine/engineMap.ts` | 中文模式名 → `{fn, group, args}`，**唯一真源** |
+| `src/lib/engine/selfCheck.ts` | 启动时用 `list_functions` 与 `engineMap` 对账 |
+| `src/lib/engine/types.ts` | 信封 / 快照的类型与 `unknown` 安全窄化 |
+| `src/components/Viewport2D.tsx` | Canvas 2D 绘制 + 相机变换 + 拾取 |
+| `src/components/Timeline.tsx` | 播放/暂停/单步/倍速 |
+| `src/components/PropertyPanel.tsx` | 选中刚体的属性（只读，待 `world_set_body`） |
+| `src/components/StatusBar.tsx` | 区分"桥未注入 / 引擎不可达 / action 未实现" |
 
-`vite.config.ts` 必须 `base: "./"`，否则虚拟主机加载 `dist` 时资源 404。
+### 4.1 三个硬性约束
 
-**2D 渲染选 Canvas 而非 SVG**：每帧全量重绘，SVG 的节点 diff 在高物体数下会崩。
-相机变换与数学工程的 `Camera2D` 同一套：`world → screen` 走
-`scale` + `translate`，`y` 轴翻转。
+1. **`engineCall` 永不 throw**。异常逃进 React 会变成整页白屏，
+   而白屏是最难定位的失败方式。全部包成信封。
+2. **`base: "./"`**。宿主经 WebView2 虚拟主机加载 `dist`，
+   绝对路径 `/assets/...` 会 404 → 白屏。
+3. **`tsconfig.json` 的 `include` 只含 `src`**。`vite.config.ts` 在 Node 里跑，
+   一旦被诱导 `import "node:url"`（做路径别名时几乎必用），而项目没装
+   `@types/node`，类型检查就会多出一条永远为红的 TS2307 ——
+   一条永远失败的检查等于没有检查。因此本项目的 `vite.config.ts`
+   刻意不 import 任何 node 内置模块，也就不需要路径别名。
+
+### 4.2 渲染与帧循环
+
+**2D 选 Canvas 而非 SVG**：视口每帧全量重绘，SVG 要靠 DOM 节点 diff，
+几百刚体时节点树比较的开销会超过物理计算本身。
+
+`requestAnimationFrame` **只决定"何时发下一次 `world_step`"**，
+物理步长由用户选的 `dt` 决定，引擎再按 `substeps` 细分。
+用 rAF 时间戳驱动物理会把帧率波动直接变成物理时间波动，
+同一场景跑两次结果不同 —— 可复现性就没了。
+
+`elapsed` 必须夹上限（本项目取 0.25 s），单帧步数也必须夹上限（8 步）：
+切回后台标签页时 `elapsed` 可达数秒，不夹会让一次循环推进上千步直接卡死。
+
+### 4.3 相机变换
+
+世界坐标 x 右 / y 上、单位米；屏幕坐标 x 右 / y 下、单位像素。
+**y 轴只在一个地方翻转**（`worldToScreen`），别在别处再翻一次 ——
+两次翻转会互相抵消，表现为"鼠标点选总是偏到相反一侧"。
+
+滚轮缩放以光标为锚点：先算光标处的世界坐标，缩放后反解新的中心，
+否则缩放时场景会往角落飘。
 
 ---
 
@@ -248,7 +277,7 @@ cmake --build MF_Physics/build --config Release
 #   → MF_Physics/build/bin/mf_physics.dll
 
 # ② 前端
-cd MF_UI/MFPhysics.UI.Vue
+cd MF_UI/MFPhysics.UI.React
 npm ci
 npm run build          # → dist/
 

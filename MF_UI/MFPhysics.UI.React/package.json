@@ -1,0 +1,24 @@
+{
+  "name": "mfphysics-ui-react",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "description": "MF-Physics 桌面端界面 — React 19 + TypeScript + Vite 6。物理计算走 mf_physics.dll，经 Rust/Tauri 宿主 WebView2 同步桥。",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "check:types": "tsc --noEmit -p tsconfig.json"
+  },
+  "dependencies": {
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0"
+  },
+  "devDependencies": {
+    "@types/react": "^19.2.0",
+    "@types/react-dom": "^19.2.0",
+    "@vitejs/plugin-react": "^4.3.3",
+    "typescript": "^5.9.3",
+    "vite": "^6.0.7"
+  }
+}

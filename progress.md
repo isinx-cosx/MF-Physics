@@ -67,6 +67,49 @@ probe unknown         → {"isError":true,"value":"未找到函数: no_such"}
 
 ---
 
+## 2026-10-06（续）— 前端改为 React，Phase 1.7 骨架完成
+
+### 决策
+用户指定前端用 **React**（原文档写的是 Vue）。已全文改为
+React 19 + Vite 6 + TS 5.9，**纯 React 不混装**
+（数学工程 Vue/React 共存是绘图页的历史包袱，新项目没有）。
+
+### 产出 `MF_UI/MFPhysics.UI.React/`
+- `package.json` / `tsconfig.json` / `vite.config.ts` / `index.html`
+- `src/lib/bridge.ts` — `engineCall` 永不 throw；信封形状校验；
+  宿主缺失属**环境状态**而非错误
+- `src/lib/engine/types.ts` — 信封与快照类型 + `unknown` 安全窄化
+- `src/lib/engine/engineMap.ts` — 10 个模式的唯一真源
+- `src/lib/engine/selfCheck.ts` — 启动用 `list_functions` 对账，
+  界面可选模式由**引擎真实注册集**驱动
+- `src/components/Viewport2D.tsx` — Canvas 2D、相机变换、滚轮锚点缩放、
+  拖拽平移、点选拾取、速度矢量
+- `src/components/Timeline.tsx` — 播放/单步/重置、dt、子步、倍速
+- `src/components/PropertyPanel.tsx` — 只读属性 + 明确标注为何不假装可编辑
+- `src/components/StatusBar.tsx` — 区分「桥未注入 / 引擎不可达 / action 未实现」
+- `src/styles/app.css` — Grid 布局 + 亮暗双主题
+- `src/main.tsx` — 错误边界（避免白屏）
+
+### 验证
+```
+tsc --noEmit            → TSC_EXIT=0（零类型错误）
+vite build              → 37 modules transformed，656ms
+dist/index.html         → 资源为 ./assets/ 相对路径（base "./" 生效）
+静态服务 + HTTP GET     → 200
+```
+
+### 环境坑（已记入 CLAUDE.md §11）
+- `npm install` 写用户目录缓存在沙箱被拒 → `--cache <工作区内>`
+- npm 安装脚本 `spawn` 被拒 → `--ignore-scripts`
+- esbuild 的 `vite build` 必须 spawn 子进程（stdio 管道）→ 受限环境无法绕过，
+  已在提权下完成构建验证
+
+### 未完成
+- WebView2 内真实渲染验证（要等 Rust 宿主先跑起来）
+- 浏览器工具无法拿到 `tab_id`，本轮未能截图验证渲染
+
+---
+
 ## 历史（已作废）
 
 > ⚠ 以下记录属于**已废弃的 Python 方案**，与当前代码库不符，仅作溯源保留。
