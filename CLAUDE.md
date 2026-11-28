@@ -223,6 +223,7 @@ MF_Physics\build\bin\probe_call.exe list_functions {}
 | WebView2 同步代理的 `typeof` | `mf` 是 `"function"` 不是 `"object"`；判成 `object` 会误报"引擎桥未注入" | 两种都接受，用 `typeof mf.Dispatch === "function"` 判定 |
 | WebView2 用户数据目录 | 不指定时 `拒绝访问 (os error 5)`，宿主起不来 | `data_directory()` 三级兜底，最终路径写日志 |
 | `hostObjects` 是函数不是对象 | `Object.keys(hostObjects)` 为空 | 用 `hostObjects.sync` 属性访问，别枚举 |
+| `.gitignore` 裸写 `lib/` `bin/` `obj/` | 匹配**任意层级**同名目录，前端 `src/lib/` 被整层忽略，仓库缺文件而本地一切正常 | 构建产物路径一律前导 `/` 锚定；提交后用 `git ls-files <目录>` 复核 |
 
 ---
 
