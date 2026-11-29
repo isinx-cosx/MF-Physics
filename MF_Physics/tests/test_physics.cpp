@@ -809,6 +809,66 @@ void test_static_friction_critical() {
                               std::to_string(v_above) + " m/s）");
 }
 
+// ── ⑮ 天花板：挡住从下方撞上来的物体，关掉时能飞过去 ─────────────────────
+void test_ceiling() {
+    auto top_y_after = [](bool ceiling_on) -> double {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,)"
+             R"("ceiling_enabled":true,"ceiling_y":6,"reset":true})");
+        // 单独再设一次开关，用来验证 ceiling_enabled 真的可改
+        call("world_create", ceiling_on ? R"({"ceiling_enabled":true})"
+                                        : R"({"ceiling_enabled":false})");
+        call("world_add_body",
+             R"({"shape":"circle","x":0,"y":2,"radius":0.3,"mass":1,"vy":9,)"
+             R"("material":"steel","restitution":0})");
+        // 460 步 × 0.002 s ≈ 0.92 s ≈ 顶点时刻（v0/g = 9/9.81）
+        // 理论顶点 = 2 + v²/(2g) = 6.13 m，刚好越过 y=6 的天花板
+        for (int i = 0; i < 460; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+        const Value st = call("world_state", "{}");
+        return val(st)["bodies"].at(0)["y"].as_double();
+    };
+
+    const double y_on = top_y_after(true);
+    const double y_off = top_y_after(false);
+
+    // 半径 0.3，天花板在 y=6 → 球心最高只能到 5.7
+    check(y_on < 5.75, "开天花板时球心不应越过 5.7（实际 " + std::to_string(y_on) + "）");
+    check(y_off > 6.0, "关天花板时球应飞过去（实际 " + std::to_string(y_off) + "）");
+}
+
+// ── ⑯ 滑轮：两段绳长之和应守恒 ───────────────────────────────────────────
+void test_pulley() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+    call("world_add_body",
+         R"({"shape":"circle","x":-2,"y":3,"radius":0.2,"mass":1,"material":"steel",)"
+         R"("restitution":0,"linear_damping":0})");
+    call("world_add_body",
+         R"({"shape":"circle","x":2,"y":5,"radius":0.2,"mass":1,"material":"steel",)"
+         R"("restitution":0,"linear_damping":0})");
+
+    const double la0 = std::hypot(-2.0, 3.0 - 6.0);
+    const double lb0 = std::hypot(2.0, 5.0 - 6.0);
+    const double total0 = la0 + lb0;
+
+    char buf[384];
+    std::snprintf(buf, sizeof(buf),
+                  R"({"a":1,"b":2,"center_x":0,"center_y":6,"length":%.6f})", total0);
+    call("world_add_pulley", buf);
+
+    for (int i = 0; i < 400; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+
+    const Value st = call("world_state", "{}");
+    const Value& b1 = val(st)["bodies"].at(0);
+    const Value& b2 = val(st)["bodies"].at(1);
+    const double la = std::hypot(b1["x"].as_double(), b1["y"].as_double() - 6.0);
+    const double lb = std::hypot(b2["x"].as_double(), b2["y"].as_double() - 6.0);
+
+    check_near(la + lb, total0, 0.08 * total0,
+               "滑轮绳长应守恒（初始 " + std::to_string(total0) + "，实际 " +
+                   std::to_string(la + lb) + "）");
+}
+
 }  // namespace
 
 int main() {
@@ -826,6 +886,8 @@ int main() {
     test_stacking_and_rolling_resistance();
     test_box_on_triangle_face();
     test_static_friction_critical();
+    test_ceiling();
+    test_pulley();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

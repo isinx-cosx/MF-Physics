@@ -71,12 +71,54 @@ export type GroundInfo = {
   restitution?: number;
 };
 
+/** 天花板：与地面镜像，可关闭。 */
+export type CeilingInfo = {
+  enabled: boolean;
+  y: number;
+};
+
+/** 弹簧元件（画折线用）。b === 0 表示另一端是固定锚点。 */
+export type SpringInfo = {
+  a: number;
+  b: number;
+  ax: number;
+  ay: number;
+  k: number;
+  rest: number;
+};
+
+/** 距离约束：kind 0=绳 1=杆 2=铰链（物理同构，只影响画法）。 */
+export type ConstraintInfo = {
+  a: number;
+  b: number;
+  ax: number;
+  ay: number;
+  length: number;
+  kind: number;
+};
+
+/** 滑轮：两段绳共用一根，center 是滑轮位置。 */
+export type PulleyInfo = {
+  a: number;
+  b: number;
+  cx: number;
+  cy: number;
+  bx: number;
+  by: number;
+  length: number;
+  radius: number;
+};
+
 /** world_state / world_step 的返回。 */
 export type WorldSnapshot = {
   step?: number;
   time?: number;
   gravity?: { x: number; y: number; magnitude: number };
   ground?: GroundInfo;
+  ceiling?: CeilingInfo;
+  springs?: SpringInfo[];
+  constraints?: ConstraintInfo[];
+  pulleys?: PulleyInfo[];
   integrator?: string;
   bodyCount?: number;
   bodies: BodySnapshot[];
@@ -239,11 +281,52 @@ export function asWorldSnapshot(v: unknown): WorldSnapshot {
     };
   }
 
+  let ceiling: CeilingInfo | undefined;
+  if (isObj(v.ceiling)) {
+    ceiling = { enabled: v.ceiling.enabled === true, y: num(v.ceiling, "y") };
+  }
+
+  const arr = (key: string): Record<string, unknown>[] =>
+    Array.isArray(v[key]) ? (v[key] as unknown[]).filter(isObj) : [];
+
+  const springs: SpringInfo[] = arr("springs").map((s) => ({
+    a: num(s, "a"),
+    b: num(s, "b"),
+    ax: num(s, "ax"),
+    ay: num(s, "ay"),
+    k: num(s, "k"),
+    rest: num(s, "rest"),
+  }));
+
+  const constraints: ConstraintInfo[] = arr("constraints").map((s) => ({
+    a: num(s, "a"),
+    b: num(s, "b"),
+    ax: num(s, "ax"),
+    ay: num(s, "ay"),
+    length: num(s, "length"),
+    kind: num(s, "kind"),
+  }));
+
+  const pulleys: PulleyInfo[] = arr("pulleys").map((s) => ({
+    a: num(s, "a"),
+    b: num(s, "b"),
+    cx: num(s, "cx"),
+    cy: num(s, "cy"),
+    bx: num(s, "bx"),
+    by: num(s, "by"),
+    length: num(s, "length"),
+    radius: num(s, "radius", 0.15),
+  }));
+
   return {
     step: optNum(v, "step"),
     time: optNum(v, "time"),
     gravity,
     ground,
+    ceiling,
+    springs,
+    constraints,
+    pulleys,
     integrator: typeof v.integrator === "string" ? v.integrator : undefined,
     bodyCount: optNum(v, "bodyCount"),
     bodies,

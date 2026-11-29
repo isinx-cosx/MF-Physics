@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Viewport2D from "./components/Viewport2D";
+import type { SceneElements } from "./components/Viewport2D";
 import Timeline from "./components/Timeline";
 import PropertyPanel from "./components/PropertyPanel";
 import ForcePanel from "./components/ForcePanel";
@@ -92,6 +93,12 @@ export default function App() {
   >({});
 
   const [bodies, setBodies] = useState<BodySnapshot[]>([]);
+  /** 天花板 / 弹簧 / 约束 / 滑轮：非刚体元件，单独存一份给画布。 */
+  const [elements, setElements] = useState<SceneElements>({
+    springs: [],
+    constraints: [],
+    pulleys: [],
+  });
   const [ground, setGround] = useState<GroundInfo>(DEFAULT_GROUND);
   const [report, setReport] = useState<StepReport | null>(null);
   const [selectedId, setSelectedId] = useState<number | null>(null);
@@ -130,6 +137,12 @@ export default function App() {
     }
     const snap = asWorldSnapshot(env.value);
     setBodies(snap.bodies);
+    setElements({
+      springs: snap.springs ?? [],
+      constraints: snap.constraints ?? [],
+      pulleys: snap.pulleys ?? [],
+      ceiling: snap.ceiling,
+    });
     if (snap.ground) setGround(snap.ground);
     setReport((prev) => ({
       ...prev,
@@ -476,6 +489,12 @@ export default function App() {
         }
         const snap = asWorldSnapshot(st.value);
         setBodies(snap.bodies);
+        setElements({
+          springs: snap.springs ?? [],
+          constraints: snap.constraints ?? [],
+          pulleys: snap.pulleys ?? [],
+          ceiling: snap.ceiling,
+        });
         if (snap.ground) setGround(snap.ground);
 
         if (recordingRef.current) {
@@ -705,6 +724,7 @@ export default function App() {
           onDragEnd={dragEnd}
           showVelocity={showVelocity}
           showForces={showForces}
+          elements={elements}
         />
 
         <Timeline

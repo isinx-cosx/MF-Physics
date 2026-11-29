@@ -17,7 +17,28 @@
  */
 
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { BodySnapshot, GroundInfo } from "../lib/engine/types";
+import type {
+  BodySnapshot,
+  CeilingInfo,
+  ConstraintInfo,
+  GroundInfo,
+  PulleyInfo,
+  SpringInfo,
+} from "../lib/engine/types";
+
+/** 场景里的"元件"（非刚体）：天花板、弹簧、约束、滑轮。 */
+export type SceneElements = {
+  springs: SpringInfo[];
+  constraints: ConstraintInfo[];
+  pulleys: PulleyInfo[];
+  ceiling?: CeilingInfo;
+};
+
+export const EMPTY_ELEMENTS: SceneElements = {
+  springs: [],
+  constraints: [],
+  pulleys: [],
+};
 
 type Props = {
   bodies: BodySnapshot[];
@@ -34,6 +55,8 @@ type Props = {
   onDragEnd: (id: number) => void;
   showVelocity: boolean;
   showForces: boolean;
+  /** 天花板 / 弹簧 / 约束 / 滑轮等非刚体元件。 */
+  elements?: SceneElements;
 };
 
 const MIN_PPM = 4;
@@ -87,6 +110,7 @@ export default function Viewport2D({
   onDragEnd,
   showVelocity,
   showForces,
+  elements = EMPTY_ELEMENTS,
 }: Props) {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -131,7 +155,18 @@ export default function Viewport2D({
     if (!ctx) return;
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0); // DPR 只在这里处理一次
 
-    drawScene(ctx, size, ppm, center, bodies, ground, selectedId, showVelocity, showForces);
+    drawScene(
+      ctx,
+      size,
+      ppm,
+      center,
+      bodies,
+      ground,
+      selectedId,
+      showVelocity,
+      showForces,
+      elements,
+    );
   }, [size, ppm, center, bodies, ground, selectedId, showVelocity, showForces]);
 
   // ── 滚轮缩放：以光标为锚点 ───────────────────────────────────────────────
@@ -348,6 +383,7 @@ function drawScene(
   selectedId: number | null,
   showVelocity: boolean,
   showForces: boolean,
+  elements: SceneElements,
 ): void {
   ctx.fillStyle = COLORS.bg;
   ctx.fillRect(0, 0, size.w, size.h);
@@ -363,6 +399,9 @@ function drawScene(
   drawAxes(ctx, size, ppm, center);
 
   for (const b of bodies) drawBody(ctx, b, size, ppm, center, b.id === selectedId);
+
+  // 元件画在刚体之上：弹簧/绳要能从物体上面穿过去才看得清
+  drawElements(ctx, size, ppm, center, bodies, elements);
 
   const sel = selectedId === null ? null : bodies.find((b) => b.id === selectedId) ?? null;
 
@@ -614,6 +653,169 @@ function drawBody(
     ctx.fillStyle = COLORS.label;
     ctx.font = "11px ui-monospace, Consolas, monospace";
     ctx.fillText(`#${b.id}`, p.x + 9, p.y - 9);
+  }
+}
+
+/**
+ * 画元件：天花板、弹簧（折线）、杆/绳、铰链、滑轮。
+ *
+ * 这些**不是刚体**，引擎里是"约束/边界"一类的东西，所以单独画：
+ *   弹簧 —— 折线（锯齿），一眼区别于刚性杆
+ *   绳   —— 细线
+ *   杆   —— 粗实线
+ *   铰链 —— 小圆点（长度≈0 的约束）
+ *   滑轮 —— 圆 + 两段绳
+ */
+function drawElements(
+  ctx: CanvasRenderingContext2D,
+  size: Size,
+  ppm: number,
+  center: Point,
+  bodies: BodySnapshot[],
+  els: SceneElements,
+): void {
+  const endpoint = (id: number, ax: number, ay: number): Point | null => {
+    if (id === 0) return { x: ax, y: ay };
+    const b = bodies.find((x) => x.id === id);
+    return b ? { x: b.x, y: b.y } : null;
+  };
+
+  // ── 天花板 ──
+  if (els.ceiling?.enabled) {
+    const sy = worldToScreen(0, els.ceiling.y, size, ppm, center).y;
+    ctx.save();
+    ctx.strokeStyle = "rgba(71,85,105,0.9)";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(0, sy);
+    ctx.lineTo(size.w, sy);
+    ctx.stroke();
+    // 斜线阴影，和地面区分开
+    ctx.strokeStyle = "rgba(71,85,105,0.35)";
+    ctx.lineWidth = 1;
+    for (let x = 0; x < size.w; x += 14) {
+      ctx.beginPath();
+      ctx.moveTo(x, sy);
+      ctx.lineTo(x + 8, sy - 8);
+      ctx.stroke();
+    }
+    ctx.fillStyle = "rgba(71,85,105,0.85)";
+    ctx.font = "11px ui-monospace, Consolas, monospace";
+    ctx.fillText(`天花板 y = ${els.ceiling.y.toFixed(2)} m`, 8, sy - 12);
+    ctx.restore();
+  }
+
+  // ── 弹簧：折线 ──
+  for (const s of els.springs) {
+    const p1 = endpoint(s.a, s.ax, s.ay);
+    const p2 = endpoint(s.b, s.ax, s.ay);
+    if (!p1 || !p2) continue;
+
+    const a = worldToScreen(p1.x, p1.y, size, ppm, center);
+    const b = worldToScreen(p2.x, p2.y, size, ppm, center);
+    const dx = b.x - a.x;
+    const dy = b.y - a.y;
+    const len = Math.hypot(dx, dy);
+    if (len < 1) continue;
+
+    const ux = dx / len;
+    const uy = dy / len;
+    const px = -uy;   // 法向
+    const py = ux;
+    const coils = 8;
+    const amp = Math.min(10, Math.max(4, len / (coils * 2)));
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(14,116,144,0.95)";
+    ctx.lineWidth = 1.6;
+    ctx.beginPath();
+    ctx.moveTo(a.x, a.y);
+    for (let i = 1; i < coils * 2; ++i) {
+      const t = i / (coils * 2);
+      const sgn = i % 2 === 0 ? 1 : -1;
+      ctx.lineTo(
+        a.x + dx * t + px * amp * sgn,
+        a.y + dy * t + py * amp * sgn,
+      );
+    }
+    ctx.lineTo(b.x, b.y);
+    ctx.stroke();
+    ctx.restore();
+  }
+
+  // ── 绳 / 杆 / 铰链 ──
+  for (const c of els.constraints) {
+    const p1 = endpoint(c.a, c.ax, c.ay);
+    const p2 = endpoint(c.b, c.ax, c.ay);
+    if (!p1 || !p2) continue;
+    const a = worldToScreen(p1.x, p1.y, size, ppm, center);
+    const b = worldToScreen(p2.x, p2.y, size, ppm, center);
+
+    ctx.save();
+    if (c.kind === 2) {
+      // 铰链：小圆点（约束长度≈0 时两端重合）
+      ctx.fillStyle = "rgba(180,83,9,0.95)";
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = "rgba(180,83,9,0.5)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.arc(a.x, a.y, 7, 0, Math.PI * 2);
+      ctx.stroke();
+    } else if (c.kind === 1) {
+      // 杆：粗实线
+      ctx.strokeStyle = "rgba(71,85,105,0.95)";
+      ctx.lineWidth = 3.5;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    } else {
+      // 绳：细线
+      ctx.strokeStyle = "rgba(120,113,108,0.85)";
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.moveTo(a.x, a.y);
+      ctx.lineTo(b.x, b.y);
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  // ── 滑轮：圆 + 两段绳 ──
+  for (const p of els.pulleys) {
+    const pa = endpoint(p.a, 0, 0);
+    const pb = endpoint(p.b, p.bx, p.by);
+    if (!pa || !pb) continue;
+
+    const c = worldToScreen(p.cx, p.cy, size, ppm, center);
+    const sa = worldToScreen(pa.x, pa.y, size, ppm, center);
+    const sb = worldToScreen(pb.x, pb.y, size, ppm, center);
+
+    ctx.save();
+    ctx.strokeStyle = "rgba(120,113,108,0.85)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(sa.x, sa.y);
+    ctx.lineTo(c.x, c.y);
+    ctx.lineTo(sb.x, sb.y);
+    ctx.stroke();
+
+    ctx.fillStyle = "rgba(226,232,240,1)";
+    ctx.strokeStyle = "rgba(71,85,105,0.95)";
+    ctx.lineWidth = 1.8;
+    const r = Math.max(5, p.radius * ppm);
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, r, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.stroke();
+    // 轴心
+    ctx.fillStyle = "rgba(71,85,105,0.95)";
+    ctx.beginPath();
+    ctx.arc(c.x, c.y, 2, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
   }
 }
 

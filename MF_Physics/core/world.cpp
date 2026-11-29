@@ -188,10 +188,14 @@ void World::solve_constraints() {
             const double wsum = wA + wB;
             if (wsum <= 0.0) continue;
 
-            // 张开：把两端各自沿自己那段绳的方向往外推；收短则相反
+            // 张开：把两端各自沿自己那段绳的方向**往滑轮收**；收短则相反。
+            //
+            // ⚠ 这里符号极易写反：err > 0 表示绳"太长"，两端应当被拉近，
+            //    所以是 -= da。写成 += 会让误差越修越大，实测绳长从 5.84 一路
+            //    涨到 12 m（两个球被推着飞出去）。
             const double half = err * 0.5 / wsum;
-            A->position += da * (half * wA);
-            if (B) B->position += db * (half * wB);
+            A->position -= da * (half * wA);
+            if (B) B->position -= db * (half * wB);
 
             // 速度投影：去掉沿各自绳方向的分离速度分量
             const double va = dot(A->velocity, da);
