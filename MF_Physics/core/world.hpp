@@ -56,6 +56,32 @@ struct DistanceConstraint {
     int b = 0;          ///< 0 = 接固定锚点
     Vec2 anchor;
     double length = 1.0;
+    /**
+     * 显示用标签：0 = 绳（默认），1 = 杆，2 = 铰链。
+     *
+     * 三者**物理上是同一件事**（距离约束），只在显示与受力语义上不同：
+     *   杆   —— 不可伸长、可受压（理想刚性杆），画成实线
+     *   绳   —— 只能受拉，画成细线
+     *   铰链 —— 长度 0 的约束，把物体钉在一点上，画成圆点
+     * 硬拆成三种数据结构会让求解器出现三份几乎一样的投影代码。
+     */
+    int kind = 0;
+};
+
+/**
+ * 滑轮：一根绳绕过固定滑轮，两端分别接两个刚体（b == 0 时接锚点）。
+ *
+ * 约束是"绳长不变"：|pa − 滑轮| + |pb − 滑轮| = length。
+ * 与距离约束的区别：它是**两段绳共用一个张力**，所以把一段的伸长
+ * 摊到两段上时，要按各自的方向投影。
+ */
+struct Pulley {
+    int a = 0;
+    int b = 0;        ///< 0 = 另一端接固定锚点 anchor_b
+    Vec2 center;      ///< 滑轮位置
+    Vec2 anchor_b;    ///< b == 0 时的固定端点
+    double length = 4.0;
+    double radius = 0.15;  ///< 只用于显示
 };
 
 class World {
@@ -91,12 +117,16 @@ public:
     /// 某物体的受力分解（供界面画受力分析图）。找不到返回空报告。
     ForceReport forces_of(int id) const;
 
-    // ── 元件（弹簧 / 距离约束）──────────────────────────────────────────────
+    // ── 元件（弹簧 / 距离约束 / 滑轮）──────────────────────────────────────
     int add_spring(const Spring& s);
     int add_constraint(const DistanceConstraint& c);
+    int add_pulley(const Pulley& p);
     const std::vector<Spring>& springs() const { return springs_; }
     const std::vector<DistanceConstraint>& constraints() const { return constraints_; }
-    std::size_t element_count() const { return springs_.size() + constraints_.size(); }
+    const std::vector<Pulley>& pulleys() const { return pulleys_; }
+    std::size_t element_count() const {
+        return springs_.size() + constraints_.size() + pulleys_.size();
+    }
 
     /// 上一步使用的总步长（冲量 → 平均力 的换算依据）。
     double last_dt() const { return last_dt_; }
@@ -113,6 +143,11 @@ public:
     // ── 配置（公开字段：这些就是引擎的长相，不需要 setter）────────────────
     Vec2 gravity{0.0, -9.81};
     GroundState ground;
+    /** 天花板：物体从下方撞上时被挡住。可关闭。 */
+    struct CeilingState {
+        bool enabled = false;
+        double y = 10.0;
+    } ceiling;
     IntegratorKind integrator = IntegratorKind::SemiImplicit;
 
     long long step_index() const { return step_index_; }
@@ -134,6 +169,7 @@ private:
     std::vector<Body> bodies_;
     std::vector<Spring> springs_;
     std::vector<DistanceConstraint> constraints_;
+    std::vector<Pulley> pulleys_;
     double time_ = 0.0;
     double last_dt_ = 0.0;
     long long step_index_ = 0;

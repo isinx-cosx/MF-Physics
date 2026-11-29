@@ -133,9 +133,61 @@ Value world_header(const World& w) {
     // 摩擦/恢复系数**不在**地面上：它们是物体的材质属性（见 forces.hpp 的说明）
     o.set("ground", std::move(g));
 
+    Value c = Value::make_object();
+    c.set("enabled", Value(w.ceiling.enabled));
+    c.set("y", Value(w.ceiling.y));
+    o.set("ceiling", std::move(c));
+
     o.set("bodyCount", Value(static_cast<long long>(w.body_count())));
     o.set("springCount", Value(static_cast<long long>(w.springs().size())));
     o.set("constraintCount", Value(static_cast<long long>(w.constraints().size())));
+    o.set("pulleyCount", Value(static_cast<long long>(w.pulleys().size())));
+
+    // ── 元件列表：前端要靠它画弹簧折线、杆、铰链、滑轮 ──────────────────
+    //
+    // 只给**几何与类型**，不给任何中间物理量 —— 张力在每帧的 forces 里，
+    // 这里给的是"画什么"，两者不混。
+    Value springs = Value::make_array();
+    for (const auto& s : w.springs()) {
+        Value e = Value::make_object();
+        e.set("a", Value(static_cast<long long>(s.a)));
+        e.set("b", Value(static_cast<long long>(s.b)));
+        e.set("ax", Value(s.anchor.x));
+        e.set("ay", Value(s.anchor.y));
+        e.set("k", Value(s.k));
+        e.set("rest", Value(s.rest));
+        springs.push_back(std::move(e));
+    }
+    o.set("springs", std::move(springs));
+
+    Value cons = Value::make_array();
+    for (const auto& k : w.constraints()) {
+        Value e = Value::make_object();
+        e.set("a", Value(static_cast<long long>(k.a)));
+        e.set("b", Value(static_cast<long long>(k.b)));
+        e.set("ax", Value(k.anchor.x));
+        e.set("ay", Value(k.anchor.y));
+        e.set("length", Value(k.length));
+        e.set("kind", Value(static_cast<long long>(k.kind)));  // 0 绳 / 1 杆 / 2 铰链
+        cons.push_back(std::move(e));
+    }
+    o.set("constraints", std::move(cons));
+
+    Value pulls = Value::make_array();
+    for (const auto& p : w.pulleys()) {
+        Value e = Value::make_object();
+        e.set("a", Value(static_cast<long long>(p.a)));
+        e.set("b", Value(static_cast<long long>(p.b)));
+        e.set("cx", Value(p.center.x));
+        e.set("cy", Value(p.center.y));
+        e.set("bx", Value(p.anchor_b.x));
+        e.set("by", Value(p.anchor_b.y));
+        e.set("length", Value(p.length));
+        e.set("radius", Value(p.radius));
+        pulls.push_back(std::move(e));
+    }
+    o.set("pulleys", std::move(pulls));
+
     return o;
 }
 
@@ -161,6 +213,11 @@ void register_all() {
                 //   放在地面上会让"多球弹跳对照"根本失效。
                 //   旧调用方仍传这两个键时会被忽略 —— 不报错是因为它们无害，
                 //   但设置它们不会有任何效果，故在文档里明确写出。
+                // 天花板：可关闭。关掉时物体能飞到视口上方去。
+                w.ceiling.enabled = get_bool_opt(args, "ceiling_enabled", w.ceiling.enabled);
+                if (args.is_object() && args.has("ceiling_y")) {
+                    w.ceiling.y = get_double(args, "ceiling_y");
+                }
                 w.ground.enabled = get_bool_opt(args, "ground_enabled", w.ground.enabled);
 
                 if (args.is_object() && args.has("integrator")) {
@@ -180,7 +237,8 @@ void register_all() {
                 return out;
             },
             "{gravity_x?: number, gravity_y?: number, ground_y?: number, "
-            "ground_enabled?: bool, integrator?: string, reset?: bool}"));
+            "ground_enabled?: bool, ceiling_enabled?: bool, ceiling_y?: number, "
+            "integrator?: string, reset?: bool}"));
 
     // ── world_reset ────────────────────────────────────────────────────────
     mf::registry::register_function(
@@ -548,16 +606,77 @@ void register_all() {
                 c.length = get_double_opt(args, "length", current);
                 if (!(c.length > 0.0)) throw arg_error("length（约束长度）必须为正数");
 
+                // kind：0 绳 / 1 杆 / 2 铰链。物理同构，只影响显示与受力语义。
+                c.kind = static_cast<int>(get_int_opt_bounded(args, "kind", 0, 0, 2,
+                                                             "元件类型 0绳/1杆/2铰链"));
+
                 const int idx = w.add_constraint(c);
 
                 Value out = Value::make_object();
                 out.set("index", Value(static_cast<long long>(idx)));
                 out.set("length", Value(c.length));
+                out.set("kind", Value(static_cast<long long>(c.kind)));
                 out.set("constraintCount",
                         Value(static_cast<long long>(w.constraints().size())));
                 return out;
             },
-            "{a: int, b?: int, anchor_x?: number, anchor_y?: number, length?: number}"));
+            "{a: int, b?: int, anchor_x?: number, anchor_y?: number, length?: number, "
+            "kind?: int}"));
+
+    // ── world_add_pulley ───────────────────────────────────────────────────
+    //
+    // 一根绳绕过固定滑轮：|pa − 滑轮| + |pb − 滑轮| = length。
+    // length 缺省取当前两段之和（等于"就地拴住"，不会突然被拽动）。
+    mf::registry::register_function(
+        "world_add_pulley",
+        make_handler(
+            [](const Value& args) {
+                World& w = mf::world();
+
+                mf::Pulley p;
+                p.a = static_cast<int>(get_int(args, "a"));
+                const Body* A = w.find(p.a);
+                if (!A) {
+                    throw arg_error("找不到 id 为 " + std::to_string(p.a) + " 的刚体。");
+                }
+
+                p.center = Vec2{get_double(args, "center_x"), get_double(args, "center_y")};
+
+                p.b = static_cast<int>(
+                    get_int_opt_bounded(args, "b", 0, 0, 1 << 30, "刚体 B 的 id"));
+                const Body* B = nullptr;
+                if (p.b != 0) {
+                    if (p.b == p.a) throw arg_error("滑轮两端不能是同一个刚体");
+                    B = w.find(p.b);
+                    if (!B) {
+                        throw arg_error("找不到 id 为 " + std::to_string(p.b) + " 的刚体 B。");
+                    }
+                } else {
+                    p.anchor_b = Vec2{get_double(args, "anchor_x"), get_double(args, "anchor_y")};
+                }
+
+                const Vec2 pb = B ? B->position : p.anchor_b;
+                const double la = mf::length(A->position - p.center);
+                const double lb = mf::length(pb - p.center);
+                if (!(la > 1e-9) || !(lb > 1e-9)) {
+                    throw arg_error("端点与滑轮重合，绳方向未定义。请把端点或滑轮分开。");
+                }
+
+                p.length = get_double_opt(args, "length", la + lb);
+                if (!(p.length > 0.0)) throw arg_error("length（绳长）必须为正数");
+                p.radius = get_double_opt(args, "radius", 0.15);
+
+                const int idx = w.add_pulley(p);
+
+                Value out = Value::make_object();
+                out.set("index", Value(static_cast<long long>(idx)));
+                out.set("length", Value(p.length));
+                out.set("pulleyCount",
+                        Value(static_cast<long long>(w.pulleys().size())));
+                return out;
+            },
+            "{a: int, center_x: number, center_y: number, b?: int, anchor_x?: number, "
+            "anchor_y?: number, length?: number, radius?: number}"));
 
     // ── world_step ─────────────────────────────────────────────────────────
     mf::registry::register_function(

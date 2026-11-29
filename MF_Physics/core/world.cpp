@@ -74,6 +74,11 @@ int World::add_constraint(const DistanceConstraint& c) {
     return static_cast<int>(constraints_.size());
 }
 
+int World::add_pulley(const Pulley& p) {
+    pulleys_.push_back(p);
+    return static_cast<int>(pulleys_.size());
+}
+
 Body* World::find(int id) {
     for (auto& b : bodies_) {
         if (b.id == id) return &b;
@@ -152,6 +157,51 @@ void World::apply_springs() {
 
 void World::solve_constraints() {
     for (int it = 0; it < kConstraintIterations; ++it) {
+        // ── 滑轮：|pa − 滑轮| + |pb − 滑轮| = length ──────────────────────
+        //
+        // 两段绳共用同一个张力，所以位置修正不能简单地各拉一半：
+        // 沿每段绳的方向投影，再按逆质量分配。这里用最朴素的
+        // "把绳长误差摊到两端、每端沿自己那段绳的方向移动" 近似，
+        // 在中等迭代数下足够稳（正是 PBD 的常规做法）。
+        for (const auto& p : pulleys_) {
+            Body* A = find(p.a);
+            if (!A) continue;
+            Body* B = p.b != 0 ? find(p.b) : nullptr;
+            if (p.b != 0 && !B) continue;
+
+            const Vec2 pa = A->position;
+            const Vec2 pb = B ? B->position : p.anchor_b;
+            Vec2 da = pa - p.center;
+            Vec2 db = pb - p.center;
+            const double la = length(da);
+            const double lb = length(db);
+            if (la <= 1e-9 || lb <= 1e-9) continue;
+
+            da = da / la;
+            db = db / lb;
+
+            const double err = (la + lb) - p.length;
+            if (std::fabs(err) < 1e-9) continue;
+
+            const double wA = A->inv_mass();
+            const double wB = B ? B->inv_mass() : 0.0;
+            const double wsum = wA + wB;
+            if (wsum <= 0.0) continue;
+
+            // 张开：把两端各自沿自己那段绳的方向往外推；收短则相反
+            const double half = err * 0.5 / wsum;
+            A->position += da * (half * wA);
+            if (B) B->position += db * (half * wB);
+
+            // 速度投影：去掉沿各自绳方向的分离速度分量
+            const double va = dot(A->velocity, da);
+            const double vb = B ? dot(B->velocity, db) : 0.0;
+            const double rel = va + vb;
+            const double j = rel / wsum;
+            A->velocity -= da * (j * wA);
+            if (B) B->velocity -= db * (j * wB);
+        }
+
         for (const auto& c : constraints_) {
             Body* A = find(c.a);
             if (!A) continue;
@@ -313,75 +363,44 @@ void World::integrate_one(double h) {
 }
 
 void World::resolve_ground(Body& b) const {
-    if (!ground.enabled || !b.is_dynamic()) return;
+    if (!b.is_dynamic()) return;
 
-    // ① 收集接触点
-    //
-    //   圆：底部一点。
-    //   多边形：**所有**贴地顶点 —— 平板躺平时是两个角同时着地，
-    //   只解一个角会产生假力矩，板子会自己慢慢翻过来。
-    Vec2 pts[4];
-    int npts = 0;
-
-    if (b.shape.kind == ShapeKind::Circle) {
-        const double r = b.shape.radius;
-        const double floor_y = ground.y + r;
-        if (b.position.y >= floor_y) return;
-        b.position.y = floor_y;
-        pts[npts++] = Vec2{b.position.x, ground.y};
-    } else {
-        Vec2 v[4];
-        const int n = shape_vertices(b, v);
-        double lowest = 1e300;
-        for (int i = 0; i < n; ++i) lowest = std::fmin(lowest, v[i].y);
-        if (lowest >= ground.y) return;
-
-        // 穿透用**位置修正**抬回去：比软弹簧稳定，也不会凭空产生弹性能
-        const double lift = ground.y - lowest;
-        b.position.y += lift;
-        for (int i = 0; i < n; ++i) {
-            v[i].y += lift;
-            if (v[i].y - ground.y <= 1e-6) pts[npts++] = v[i];
-        }
-        if (npts == 0) return;
-    }
-
-    const Vec2 n{0.0, 1.0};  // 地面法线，从地面指向物体
     const double e = clamp(b.material.restitution, 0.0, 1.0);
     const double mu_s = b.material.friction_static;
     const double mu_k = b.material.friction_kinetic;
 
-    // ② 逐点求解（法向 + 摩擦，都施加在接触点上 → 会产生力矩）
-    //
-    // ⚠ 地面接触**不**累加进 contact_impulse：受力面板里的"支持力 N"
-    //    由 analyze_forces 解析给出，两边都记会重复计算
-    //    （实测合力直接变成 (1+e)·mg）。
-    for (int k = 0; k < npts; ++k) {
-        const Vec2 r = pts[k] - b.position;
+    /** 本步是否真的产生了接触。静止阈值只对它成立时才可以用。 */
+    bool touched = false;
+
+    // 在一个接触点上求解（法向 + 摩擦，都作用在接触点 → 产生力矩）。
+    // n 由调用方给出：地面朝上、天花板朝下，逻辑完全对称。
+    const auto solve_at = [&](const Vec2& pt, const Vec2& n) {
+        const Vec2 r = pt - b.position;
 
         const double vn = dot(point_velocity(b, r), n);
-        if (vn > 0.0) continue;  // 正在离开地面
+        if (vn > 0.0) return;  // 正在离开这个面
 
         const double rn = cross(r, n);
         const double kn = b.inv_mass() + b.inv_inertia() * rn * rn;
-        if (kn <= 0.0) continue;
+        if (kn <= 0.0) return;
 
         const double jn = -(1.0 + restitution_at(vn, e)) * vn / kn;
         b.velocity += n * (jn * b.inv_mass());
         b.angular_velocity += b.inv_inertia() * cross(r, n * jn);
         b.contact_impulse += n * jn;
         b.contact_normal_impulse += n * jn;
+        touched = true;
 
         // 摩擦：用接触点速度，球才会滚起来
         const Vec2 vp = point_velocity(b, r);
         const Vec2 tan_vec = vp - n * dot(vp, n);
         const double tl = length(tan_vec);
-        if (tl <= 1e-9) continue;
+        if (tl <= 1e-9) return;
 
         const Vec2 t = tan_vec / tl;
         const double rt = cross(r, t);
         const double kt = b.inv_mass() + b.inv_inertia() * rt * rt;
-        if (kt <= 0.0) continue;
+        if (kt <= 0.0) return;
 
         const double need = -dot(vp, t) / kt;
         const double jt = friction_impulse(need, jn, mu_s, mu_k);
@@ -390,13 +409,74 @@ void World::resolve_ground(Body& b) const {
         b.contact_impulse += t * jt;
         b.contact_tangent_impulse += t * jt;
 
-        // 滚动阻力：没有它，纯滚动的球会永远滚下去
         if (jn > 0.0) apply_rolling_resistance(b, jn);
+    };
+
+    // ── 地面（法线朝上）───────────────────────────────────────────────────
+    if (ground.enabled) {
+        Vec2 pts[4];
+        int npts = 0;
+
+        if (b.shape.kind == ShapeKind::Circle) {
+            const double floor_y = ground.y + b.shape.radius;
+            if (b.position.y < floor_y) {
+                b.position.y = floor_y;
+                pts[npts++] = Vec2{b.position.x, ground.y};
+            }
+        } else {
+            Vec2 v[4];
+            const int n = shape_vertices(b, v);
+            double lowest = 1e300;
+            for (int i = 0; i < n; ++i) lowest = std::fmin(lowest, v[i].y);
+            if (lowest < ground.y) {
+                const double lift = ground.y - lowest;
+                b.position.y += lift;
+                for (int i = 0; i < n; ++i) {
+                    v[i].y += lift;
+                    if (v[i].y - ground.y <= 1e-6) pts[npts++] = v[i];
+                }
+            }
+        }
+        const Vec2 up{0.0, 1.0};
+        for (int k = 0; k < npts; ++k) solve_at(pts[k], up);
+    }
+
+    // ── 天花板（法线朝下，与地面完全镜像）─────────────────────────────────
+    if (ceiling.enabled) {
+        Vec2 pts[4];
+        int npts = 0;
+
+        if (b.shape.kind == ShapeKind::Circle) {
+            const double top = ceiling.y - b.shape.radius;
+            if (b.position.y > top) {
+                b.position.y = top;
+                pts[npts++] = Vec2{b.position.x, ceiling.y};
+            }
+        } else {
+            Vec2 v[4];
+            const int n = shape_vertices(b, v);
+            double highest = -1e300;
+            for (int i = 0; i < n; ++i) highest = std::fmax(highest, v[i].y);
+            if (highest > ceiling.y) {
+                const double drop = highest - ceiling.y;
+                b.position.y -= drop;
+                for (int i = 0; i < n; ++i) {
+                    v[i].y -= drop;
+                    if (ceiling.y - v[i].y <= 1e-6) pts[npts++] = v[i];
+                }
+            }
+        }
+        const Vec2 down{0.0, -1.0};
+        for (int k = 0; k < npts; ++k) solve_at(pts[k], down);
     }
 
     // 静止阈值：不做的话重力每步把物体压进地面一点、法向冲量又弹起一点，
     // 静止物体永远在肉眼可见地抖。
-    if (std::fabs(b.velocity.y) < 0.08) b.velocity.y = 0.0;
+    //
+    // ⚠ 只在**本步真的接触过**时才清零。早先无条件执行，
+    //    会把每个子步重力给的那点速度（g·h ≈ 0.039 m/s）直接吃掉，
+    //    表现是"所有物体都不下落"——一个足以让全部动力学失效的坑。
+    if (touched && std::fabs(b.velocity.y) < 0.08) b.velocity.y = 0.0;
 }
 
 ForceReport World::forces_of(int id) const {
