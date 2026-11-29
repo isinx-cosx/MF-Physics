@@ -130,6 +130,15 @@ struct Body {
     Vec2 contact_normal_impulse;
     Vec2 contact_tangent_impulse;
 
+    /**
+     * 约束类元件（滑轮绳）对本物体施加的冲量。
+     *
+     * 杆/绳走的是**解析张力**（见 world.cpp forces_of），不需要这个；
+     * 但滑轮是"两段绳共用一个张力"，没有简单解析式，只能把求解器
+     * 实际施加的速度修正折算回冲量。按 力 = 冲量/dt 显示，是严格的时间平均。
+     */
+    Vec2 element_impulse;
+
     double mass = 1.0;   ///< kg。仅 Dynamic 有意义。
     bool sleeping = false;
 
@@ -232,6 +241,7 @@ struct Body {
         contact_impulse = Vec2{};
         contact_normal_impulse = Vec2{};
         contact_tangent_impulse = Vec2{};
+        element_impulse = Vec2{};
     }
 
     // ── 诊断量（能量与动量守恒的自检依据）────────────────────────────────

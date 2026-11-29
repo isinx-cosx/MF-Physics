@@ -185,6 +185,8 @@ export const MODES: ModeSpec[] = [
     args: [
       { key: "gravity_y", kind: "number", def: -9.81, label: "重力 gy" },
       { key: "ground_y", kind: "number", def: 0, label: "地面高度 y" },
+      { key: "ceiling_enabled", kind: "bool", def: false, label: "天花板" },
+      { key: "ceiling_y", kind: "number", def: 10, label: "天花板高度 y" },
     ],
     requires: ["world_create"],
   },

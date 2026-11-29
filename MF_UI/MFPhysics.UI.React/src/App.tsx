@@ -24,6 +24,8 @@ import AddObjectPanel, {
   specToArgs,
 } from "./components/AddObjectPanel";
 import type { BodySpec } from "./components/AddObjectPanel";
+import ElementPanel from "./components/ElementPanel";
+import type { ElementKind } from "./components/ElementPanel";
 import {
   DISCIPLINES,
   MODE_GROUPS,
@@ -346,8 +348,69 @@ export default function App() {
     [selectedId, refresh],
   );
 
-  const deleteSelected = useCallback(() => {
-    if (selectedId === null) return;
+  // ── 添加元件（弹簧 / 绳 / 杆 / 铰链 / 滑轮）─────────────────────────────
+  //
+  // 统一规则：挂在**选中物体**与它上方 2.5 m 的锚点之间。
+  // 为什么不弹对话框问锚点坐标：这一层的目的是"快速搭一个能看的装置"，
+  // 精确摆位交给拖拽与属性面板，加元件时少一步是一步。
+  const addElement = useCallback(
+    (kind: ElementKind) => {
+      if (selectedId === null) {
+        setLastError("先选中一个物体，再添加元件。");
+        return;
+      }
+      const b = bodies.find((x) => x.id === selectedId);
+      if (!b) return;
+
+      const ay = b.y + 2.5;
+      let env;
+
+      if (kind === "spring") {
+        env = engineCall("world_add_spring", {
+          a: selectedId,
+          anchor_x: b.x,
+          anchor_y: ay,
+          k: 40,
+          rest: 2,
+          damping: 0.2,
+        });
+      } else if (kind === "pulley") {
+        env = engineCall("world_add_pulley", {
+          a: selectedId,
+          center_x: b.x + 2.5,
+          center_y: ay,
+          anchor_x: b.x - 2.5,
+          anchor_y: b.y,
+          radius: 0.18,
+        });
+      } else {
+        const ckind = kind === "rod" ? 1 : kind === "hinge" ? 2 : 0;
+        // 铰链 = 把物体钉在它**当前**位置上，所以锚点就是它自己，长度取极小值
+        const ax = kind === "hinge" ? b.x : b.x;
+        const ayy = kind === "hinge" ? b.y : ay;
+        const length =
+          kind === "hinge" ? 0.001 : Math.hypot(ax - b.x, ayy - b.y);
+        env = engineCall("world_add_constraint", {
+          a: selectedId,
+          anchor_x: ax,
+          anchor_y: ayy,
+          length,
+          kind: ckind,
+        });
+      }
+
+      if (env.isError) {
+        setLastError(errorText(env));
+        return;
+      }
+      setLog((prev) => [...prev, `添加元件：${kind}（挂在 #${selectedId}）`]);
+      setLastError(null);
+      refresh();
+    },
+    [selectedId, bodies, refresh],
+  );
+
+  const deleteSelected = useCallback(() => {    if (selectedId === null) return;
     const env = engineCall("world_remove_body", { id: selectedId });
     if (env.isError) {
       setLastError(errorText(env));
@@ -680,14 +743,24 @@ export default function App() {
               <label className="arg" key={a.key}>
                 <span>{a.label ?? a.key}</span>
                 <input
-                  type={a.kind === "number" || a.kind === "int" ? "number" : "text"}
+                  type={
+                    a.kind === "bool"
+                      ? "checkbox"
+                      : a.kind === "number" || a.kind === "int"
+                        ? "number"
+                        : "text"
+                  }
                   step={a.kind === "int" ? 1 : "any"}
-                  value={String(argValues[a.key] ?? "")}
+                  {...(a.kind === "bool"
+                    ? { checked: argValues[a.key] === true }
+                    : { value: String(argValues[a.key] ?? "") })}
                   onChange={(e) => {
                     const v =
-                      a.kind === "number" || a.kind === "int"
-                        ? Number(e.target.value)
-                        : e.target.value;
+                      a.kind === "bool"
+                        ? e.target.checked
+                        : a.kind === "number" || a.kind === "int"
+                          ? Number(e.target.value)
+                          : e.target.value;
                     const next = { ...argValues, [a.key]: v };
                     setArgValues(next);
 
@@ -773,6 +846,11 @@ export default function App() {
           disabledReason="引擎尚未提供 world_add_body，无法添加物体。"
           onChange={setAddSpec}
           onAdd={addAtDefault}
+        />
+        <ElementPanel
+          enabled={selectedId !== null}
+          disabledReason="先在视口里选中一个物体，再添加元件。"
+          onAdd={addElement}
         />
         <PropertyPanel
           body={selectedBody}

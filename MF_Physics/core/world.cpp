@@ -204,6 +204,10 @@ void World::solve_constraints() {
             const double j = rel / wsum;
             A->velocity -= da * (j * wA);
             if (B) B->velocity -= db * (j * wB);
+
+            // 记下这次速度修正折算的冲量（Δv·m = -da·j），供受力面板显示绳张力
+            A->element_impulse -= da * j;
+            if (B) B->element_impulse -= db * j;
         }
 
         for (const auto& c : constraints_) {
@@ -583,6 +587,13 @@ ForceReport World::forces_of(int id) const {
             r.items.push_back({"friction", "摩擦力 f（沿接触面）", f_force});
             r.net += f_force;
         }
+    }
+
+    // ⑤ 滑轮绳张力：没有解析式，用求解器实际施加的冲量折算
+    if (b->is_dynamic() && dt > 1e-12 && length_sq(b->element_impulse) > 1e-18) {
+        const Vec2 t_force = b->element_impulse * (1.0 / dt);
+        r.items.push_back({"pulley", "绳张力 T（滑轮）", t_force});
+        r.net += t_force;
     }
 
     return r;
