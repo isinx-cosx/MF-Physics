@@ -600,10 +600,14 @@ void register_all() {
                 // length 缺省 = 当前距离（等于"就地拴住"，不会突然被拽走）
                 const Vec2 pb = B ? B->position : c.anchor;
                 const double current = mf::length(pb - A->position);
-                if (!(current > 1e-9)) {
-                    throw arg_error("两端距离为 0，约束方向未定义。请把刚体或锚点分开。");
+                // 显式给 length 时允许两端重合 —— 铰链就是"长度≈0 的约束"，
+                // 锚点必然与刚体位置重合；照旧拒绝的话永远建不出铰链。
+                const bool has_len = args.is_object() && args.has("length");
+                if (!has_len && !(current > 1e-9)) {
+                    throw arg_error("两端距离为 0 且未给 length：约束方向未定义。"
+                                    "请把刚体或锚点分开，或显式给 length。");
                 }
-                c.length = get_double_opt(args, "length", current);
+                c.length = get_double_opt(args, "length", current > 1e-9 ? current : 0.001);
                 if (!(c.length > 0.0)) throw arg_error("length（约束长度）必须为正数");
 
                 // kind：0 绳 / 1 杆 / 2 铰链。物理同构，只影响显示与受力语义。

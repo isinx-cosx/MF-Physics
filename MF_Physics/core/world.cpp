@@ -31,6 +31,7 @@ void World::reset() {
     bodies_.clear();
     springs_.clear();
     constraints_.clear();
+    pulleys_.clear();
     time_ = 0.0;
     last_dt_ = 0.0;
     step_index_ = 0;

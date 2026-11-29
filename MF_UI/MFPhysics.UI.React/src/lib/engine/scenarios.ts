@@ -24,6 +24,8 @@ type WorldConfig = {
   gravity_y?: number;
   ground_enabled?: boolean;
   ground_y?: number;
+  ceiling_enabled?: boolean;
+  ceiling_y?: number;
   ground_friction?: number;
   ground_restitution?: number;
 };
@@ -52,7 +54,11 @@ const FREE_FALL_WITHOUT_GROUND: WorldConfig = {
 };
 
 function begin(log: string[], cfg: WorldConfig): string | null {
-  const r = engineCall("world_create", { ...cfg });
+  // 天花板默认**关**。
+  // world_create 的布尔参数是"不传就保持原值"，不显式关掉的话，
+  // 从一个开了天花板的场景切到另一个场景，上一场景的天花板会被带过来 ——
+  // 实测「杆摆」继承了「天花板弹跳」的 ceiling=true。
+  const r = engineCall("world_create", { ceiling_enabled: false, ...cfg });
   if (r.isError) return errorText(r);
   log.push(
     `配置世界：重力 ${(cfg.gravity_y ?? 0).toFixed(2)} m/s²，` +
@@ -266,6 +272,207 @@ const SCENARIOS: Record<
     );
     const aSlip = 9.81 * (Math.sin(th) - muK * Math.cos(th));
     log.push(`若滑动：a = g(sinθ − μk·cosθ) = ${aSlip.toFixed(3)} m/s²`);
+    return null;
+  },
+
+  /**
+   * 天花板：球在地面与天花板之间来回弹。
+   *
+   * 两个边界都要开 —— 只开天花板时球会一路掉下去，
+   * 看不出"被顶住"的效果。
+   */
+  ceiling_bounce(log) {
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: -9.81,
+      ground_enabled: true,
+      ground_y: 0,
+      ceiling_enabled: true,
+      ceiling_y: 6,
+    });
+    if (err) return err;
+
+    return add(
+      log,
+      {
+        shape: "circle",
+        x: 0,
+        y: 2,
+        radius: 0.35,
+        mass: 1,
+        vy: 9,
+        material: "rubber",
+        restitution: 0.92,
+      },
+      "橡胶球从 y=2 以 9 m/s 上抛；天花板 y=6、地面 y=0",
+    );
+  },
+
+  /**
+   * 弹簧吊挂：上端接**天花板**，下端挂球。
+   *
+   * 与「弹簧振子」的区别：振子接固定锚点，这里的锚点就在天花板上，
+   * 一眼看出"吊在天花板下面"。
+   */
+  spring_ceiling(log) {
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: -9.81,
+      ground_enabled: true,
+      ground_y: 0,
+      ceiling_enabled: true,
+      ceiling_y: 7,
+    });
+    if (err) return err;
+
+    let e = add(
+      log,
+      { shape: "circle", x: 0, y: 4, radius: 0.3, mass: 1, material: "wood" },
+      "摆球：质量 1 kg，起点 (0, 4)",
+    );
+    if (e) return e;
+
+    const s = engineCall("world_add_spring", {
+      a: 1,
+      anchor_x: 0,
+      anchor_y: 7,
+      k: 30,
+      rest: 2.2,
+      damping: 0.3,
+    });
+    if (s.isError) return errorText(s);
+    log.push("弹簧上端固定在天花板 (0,7)，k=30 N/m，自然长度 2.2 m");
+    log.push("平衡位置：mg = k·Δx → Δx ≈ 0.33 m");
+    return null;
+  },
+
+  /**
+   * 阿特伍德机（滑轮）：两质量挂在同一根绳的两端，绕过固定滑轮。
+   *
+   * 滑轮最经典的教学演示：重的一侧下落、轻的一侧上升。
+   */
+  atwood(log) {
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: -9.81,
+      ground_enabled: false,
+    });
+    if (err) return err;
+
+    let e = add(
+      log,
+      { shape: "circle", x: -1.6, y: 3, radius: 0.28, mass: 2, material: "steel" },
+      "重物 A：2 kg，左侧",
+    );
+    if (e) return e;
+    e = add(
+      log,
+      { shape: "circle", x: 1.6, y: 3, radius: 0.28, mass: 1, material: "steel" },
+      "重物 B：1 kg，右侧",
+    );
+    if (e) return e;
+
+    const p = engineCall("world_add_pulley", {
+      a: 1,
+      b: 2,
+      center_x: 0,
+      center_y: 7,
+      radius: 0.22,
+    });
+    if (p.isError) return errorText(p);
+
+    log.push("绳绕过滑轮 (0,7)，两段绳长之和守恒");
+    log.push("理论加速度 a = (2−1)·g/(2+1) = 3.27 m/s²（A 下落、B 上升）");
+    return null;
+  },
+
+  /**
+   * 杆摆：用**刚性杆**（kind=1）代替绳，画粗实线。
+   *
+   * ⚠ 实话说：目前杆与绳是同一个距离约束，数值上完全一致，
+   *   差别只在显示。真正区分"杆能受压、绳只能受拉"要等单向约束，
+   *   这一层还没做。
+   */
+  rod_pendulum(log) {
+    const err = begin(log, FREE_FALL_WITHOUT_GROUND);
+    if (err) return err;
+
+    let e = add(
+      log,
+      { shape: "circle", x: 2.5, y: 7, radius: 0.25, mass: 2, material: "steel" },
+      "摆球：2 kg，从 (2.5, 7) 水平释放",
+    );
+    if (e) return e;
+
+    const c = engineCall("world_add_constraint", {
+      a: 1,
+      anchor_x: 0,
+      anchor_y: 7,
+      length: 2.5,
+      kind: 1,
+    });
+    if (c.isError) return errorText(c);
+    log.push("刚性杆：长度 2.5 m，锚点 (0,7)，画粗实线");
+    return null;
+  },
+
+  /**
+   * 铰链：方块被钉在**自身中心**，再用球撞它的一端。
+   *
+   * 约束只锁位置、不锁转动，所以偏心撞击会让方块绕铰链转起来 ——
+   * 这正是"铰链"与"固定不动"的区别：能转，不能平移。
+   */
+  hinge_spin(log) {
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: 0,
+      ground_enabled: false,
+    });
+    if (err) return err;
+
+    let e = add(
+      log,
+      {
+        shape: "box",
+        x: 0,
+        y: 4,
+        width: 3,
+        height: 0.4,
+        mass: 2,
+        material: "wood",
+        restitution: 0,
+      },
+      "长杆状方块 3×0.4，中心在 (0,4)",
+    );
+    if (e) return e;
+
+    const c = engineCall("world_add_constraint", {
+      a: 1,
+      anchor_x: 0,
+      anchor_y: 4,
+      length: 0.001,
+      kind: 2,
+    });
+    if (c.isError) return errorText(c);
+    log.push("铰链：长度 0.001 m，把方块中心钉在 (0,4)");
+
+    e = add(
+      log,
+      {
+        shape: "circle",
+        x: -4,
+        y: 4.6,
+        radius: 0.25,
+        mass: 2,
+        vx: 8,
+        material: "steel",
+        restitution: 0.2,
+      },
+      "小球从左侧以 8 m/s 撞向方块一端（制造偏心撞击）",
+    );
+    if (e) return e;
+
+    log.push("预期：方块绕铰链转动（约束只锁位置，不锁转动）");
     return null;
   },
 
