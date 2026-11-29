@@ -943,6 +943,41 @@ button:disabled {
   font-family: var(--mono);
 }
 
+/* ── 学科工作页页头 ────────────────────────────────────────────────────── */
+
+.work-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.work-title {
+  font-size: 14px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.work-dim {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-dim);
+}
+
+.work-dim .dim-select {
+  width: 120px;
+}
+
+.work-note {
+  font-size: 10px;
+  color: var(--text-dim);
+}
+
 /* ── 学科 / 维度 / 展示模板 ─────────────────────────────────────────────── */
 
 .dim-select {

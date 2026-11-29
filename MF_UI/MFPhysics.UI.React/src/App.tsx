@@ -85,6 +85,8 @@ export default function App() {
   const [selectedModeId, setSelectedModeId] = useState<string>("scn_free_fall");
   /** 当前学科下的子功能（维度）。目前只有「二维运动」一项。 */
   const [dimensionId, setDimensionId] = useState<string>("2d");
+  /** 当前选中的学科块。以后加流体力学/电磁学等，在这里多几个 id。 */
+  const [disciplineId, setDisciplineId] = useState<string>("classical");
   const [argValues, setArgValues] = useState<
     Record<string, number | boolean | string>
   >({});
@@ -354,12 +356,14 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recCount, setRecCount] = useState(0);
 
-  /** 当前学科下的维度与它对应的展示模板。 */
+  /** 当前学科与它下面的维度、模板。 */
+  const discipline = useMemo(
+    () => DISCIPLINES.find((d) => d.id === disciplineId) ?? DISCIPLINES[0],
+    [disciplineId],
+  );
   const dimension = useMemo(
-    () =>
-      DISCIPLINES[0].dimensions.find((d) => d.id === dimensionId) ??
-      DISCIPLINES[0].dimensions[0],
-    [dimensionId],
+    () => discipline.dimensions.find((d) => d.id === dimensionId) ?? discipline.dimensions[0],
+    [discipline, dimensionId],
   );
   const templateModes = useMemo(() => modesOf(dimension.group), [dimension.group]);
 
@@ -512,26 +516,32 @@ export default function App() {
       <aside className="sidebar">
         {MODE_GROUPS.map((group) => (
           <div className="group" key={group}>
-            <div className="group-title">{group}</div>
+            <div className="group-title">{group === "经典力学" ? "学科" : group}</div>
             {group === "经典力学" ? (
               <>
-                <select
-                  className="dim-select"
-                  value={dimensionId}
-                  onChange={(e) => {
-                    setDimensionId(e.target.value);
-                    const d = DISCIPLINES[0].dimensions.find((x) => x.id === e.target.value);
-                    const first = d ? modesOf(d.group)[0] : undefined;
-                    if (first) setSelectedModeId(first.id);
-                  }}
-                >
-                  {DISCIPLINES[0].dimensions.map((d) => (
-                    <option key={d.id} value={d.id}>
-                      {d.label}
-                    </option>
-                  ))}
-                </select>
-                <div className="group-hint">展示模板改在视口上方选择</div>
+                {/* 学科是**选择块**：点哪个就进哪个学科的工作页。
+                    目前只有经典力学，后面的学科在这里追加即可。 */}
+                {DISCIPLINES.map((d) => (
+                  <button
+                    key={d.id}
+                    type="button"
+                    className={`mode${d.id === disciplineId ? " is-active" : ""}`}
+                    onClick={() => {
+                      setDisciplineId(d.id);
+                      const dim = d.dimensions[0];
+                      if (dim) {
+                        setDimensionId(dim.id);
+                        const first = modesOf(dim.group)[0];
+                        if (first) setSelectedModeId(first.id);
+                      }
+                    }}
+                  >
+                    <span className="mode-label">{d.label}</span>
+                  </button>
+                ))}
+                <div className="group-hint">
+                  维度与展示模板在右侧工作页顶部选择
+                </div>
               </>
             ) : (
               modesOf(group).map((m) => {
@@ -569,6 +579,31 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {/* 学科工作页的页头：维度下拉框在这里，不在侧边栏 */}
+        <div className="work-head">
+          <span className="work-title">{discipline.label}</span>
+          <label className="work-dim">
+            <span>维度</span>
+            <select
+              className="dim-select"
+              value={dimension.id}
+              onChange={(e) => {
+                setDimensionId(e.target.value);
+                const d = discipline.dimensions.find((x) => x.id === e.target.value);
+                const first = d ? modesOf(d.group)[0] : undefined;
+                if (first) setSelectedModeId(first.id);
+              }}
+            >
+              {discipline.dimensions.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.label}
+                </option>
+              ))}
+            </select>
+          </label>
+          <span className="work-note">目前仅支持二维运动</span>
+        </div>
+
         <div className="template-bar">
           <span className="template-title">展示模板</span>
           <div className="template-chips">
