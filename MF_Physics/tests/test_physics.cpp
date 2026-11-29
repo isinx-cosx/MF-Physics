@@ -869,6 +869,46 @@ void test_pulley() {
                    std::to_string(la + lb) + "）");
 }
 
+// ── ⑰ 绳 vs 杆：绳只能受拉，松弛时不推 ───────────────────────────────────
+//
+// 两个物体相距 1 m，约束长度给 2 m（比实际距离长）：
+//   绳（kind=0）→ 松弛，不施加任何约束，两端保持 1 m
+//   杆（kind=1）→ 双边约束，把两端撑开到 2 m
+// 这是绳与杆**唯一**该有的物理差别；不做单向约束的话两者数值完全一样。
+void test_rope_vs_rod() {
+    auto distance_after = [](int kind) -> double {
+        call("world_create",
+             R"({"gravity_x":0,"gravity_y":0,"ground_enabled":false,"reset":true})");
+        call("world_add_body",
+             R"({"shape":"circle","x":0,"y":4,"radius":0.15,"mass":1,)"
+             R"("material":"steel","restitution":0,"linear_damping":0})");
+        call("world_add_body",
+             R"({"shape":"circle","x":1,"y":4,"radius":0.15,"mass":1,)"
+             R"("material":"steel","restitution":0,"linear_damping":0})");
+
+        char buf[256];
+        std::snprintf(buf, sizeof(buf),
+                      R"({"a":1,"b":2,"length":2.0,"kind":%d})", kind);
+        call("world_add_constraint", buf);
+
+        for (int i = 0; i < 200; ++i) call("world_step", R"({"dt":0.002,"substeps":4})");
+
+        const Value st = call("world_state", "{}");
+        const Value& b1 = val(st)["bodies"].at(0);
+        const Value& b2 = val(st)["bodies"].at(1);
+        return std::hypot(b2["x"].as_double() - b1["x"].as_double(),
+                          b2["y"].as_double() - b1["y"].as_double());
+    };
+
+    const double d_rope = distance_after(0);
+    const double d_rod = distance_after(1);
+
+    check_near(d_rope, 1.0, 0.05, "绳松弛时不应把两端撑开（实际距离 " +
+                                      std::to_string(d_rope) + "）");
+    check_near(d_rod, 2.0, 0.15, "杆是双边约束，应把两端撑到 2 m（实际 " +
+                                     std::to_string(d_rod) + "）");
+}
+
 }  // namespace
 
 int main() {
@@ -888,6 +928,7 @@ int main() {
     test_static_friction_critical();
     test_ceiling();
     test_pulley();
+    test_rope_vs_rod();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";

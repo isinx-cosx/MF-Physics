@@ -230,6 +230,14 @@ void World::solve_constraints() {
 
             const Vec2 n = d / L;
             const double err = L - c.length;
+
+            // 绳（kind=0）**只能受拉**：两端比绳长短时绳子是松弛的，
+            // 不施加任何约束。杆（kind=1）与铰链（kind=2）是双边的，照常约束。
+            //
+            // 不做这一步，绳和杆在数值上完全一样 —— 杆能"顶住"两端、绳不能，
+            // 这是两者唯一该有的物理差别。
+            if (c.kind == 0 && err < 0.0) continue;
+
             if (std::fabs(err) < 1e-9) continue;
 
             // ① 位置投影：按逆质量加权把两端拉回规定距离
@@ -550,7 +558,10 @@ ForceReport World::forces_of(int id) const {
             const double v_n = dot(v, n);
             const double v_t_sq = std::fmax(0.0, length_sq(v) - v_n * v_n);
             const double m = A->mass;
-            const double T = m * (v_t_sq / c.length) - m * dot(gravity, n);
+            double T = m * (v_t_sq / c.length) - m * dot(gravity, n);
+            // 绳不能受压：解析式给出负值时说明它"想推"，但绳子做不到，取 0。
+            // 杆可以受压（T < 0 表示杆被压缩、对物体是推力），保留原值。
+            if (c.kind == 0 && T < 0.0) T = 0.0;
             force_on_a = n * T;
         } else if (A->mass > 0.0 && B->mass > 0.0) {
             // 两端都是刚体：只有相对切向速度产生张力
