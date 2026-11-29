@@ -24,6 +24,7 @@ import AddObjectPanel, {
 } from "./components/AddObjectPanel";
 import type { BodySpec } from "./components/AddObjectPanel";
 import {
+  DISCIPLINES,
   MODE_GROUPS,
   MODES,
   PLANNED_SCENES,
@@ -82,6 +83,8 @@ function csvRow(step: number, time: number, b: BodySnapshot): string {
 export default function App() {
   const [status, setStatus] = useState<EngineStatus>(() => probeEngine());
   const [selectedModeId, setSelectedModeId] = useState<string>("scn_free_fall");
+  /** 当前学科下的子功能（维度）。目前只有「二维运动」一项。 */
+  const [dimensionId, setDimensionId] = useState<string>("2d");
   const [argValues, setArgValues] = useState<
     Record<string, number | boolean | string>
   >({});
@@ -351,6 +354,43 @@ export default function App() {
   const [recording, setRecording] = useState(false);
   const [recCount, setRecCount] = useState(0);
 
+  /** 当前学科下的维度与它对应的展示模板。 */
+  const dimension = useMemo(
+    () =>
+      DISCIPLINES[0].dimensions.find((d) => d.id === dimensionId) ??
+      DISCIPLINES[0].dimensions[0],
+    [dimensionId],
+  );
+  const templateModes = useMemo(() => modesOf(dimension.group), [dimension.group]);
+
+  /**
+   * 点模板 = 选中 + 立即载入（用**该模板自己的默认参数**，不是上一个模式的）。
+   *
+   * 为什么要在切换时重建 argValues：参数是按模式定义的，
+   * 拿斜面的倾角去载入单摆，会把界面上残留的值带进新场景。
+   */
+  const loadTemplate = useCallback(
+    (m: ModeSpec) => {
+      setSelectedModeId(m.id);
+
+      const init: Record<string, number | boolean | string> = {};
+      for (const a of m.args) {
+        if (a.def !== undefined) init[a.key] = a.def;
+      }
+      setArgValues(init);
+
+      if (m.kind === "scenario" && m.scenario && modeReady(status, m)) {
+        const r = runScenario(m.scenario, init);
+        setLog(r.log);
+        setSelectedId(null);
+        setReport(null);
+        setLastError(r.ok ? null : (r.error ?? "场景加载失败"));
+        refresh();
+      }
+    },
+    [status, refresh],
+  );
+
   const startRecording = useCallback(() => {
     recRows.current = [];
     setRecCount(0);
@@ -473,23 +513,45 @@ export default function App() {
         {MODE_GROUPS.map((group) => (
           <div className="group" key={group}>
             <div className="group-title">{group}</div>
-            {modesOf(group).map((m) => {
-              const ready = modeReady(status, m);
-              return (
-                <button
-                  key={m.id}
-                  type="button"
-                  className={`mode${m.id === selectedModeId ? " is-active" : ""}${
-                    ready ? "" : " is-missing"
-                  }`}
-                  onClick={() => setSelectedModeId(m.id)}
-                  title={ready ? m.desc : `引擎未就绪：${m.desc}`}
+            {group === "经典力学" ? (
+              <>
+                <select
+                  className="dim-select"
+                  value={dimensionId}
+                  onChange={(e) => {
+                    setDimensionId(e.target.value);
+                    const d = DISCIPLINES[0].dimensions.find((x) => x.id === e.target.value);
+                    const first = d ? modesOf(d.group)[0] : undefined;
+                    if (first) setSelectedModeId(first.id);
+                  }}
                 >
-                  <span className="mode-label">{m.label}</span>
-                  {!ready && <span className="mode-tag">未就绪</span>}
-                </button>
-              );
-            })}
+                  {DISCIPLINES[0].dimensions.map((d) => (
+                    <option key={d.id} value={d.id}>
+                      {d.label}
+                    </option>
+                  ))}
+                </select>
+                <div className="group-hint">展示模板改在视口上方选择</div>
+              </>
+            ) : (
+              modesOf(group).map((m) => {
+                const ready = modeReady(status, m);
+                return (
+                  <button
+                    key={m.id}
+                    type="button"
+                    className={`mode${m.id === selectedModeId ? " is-active" : ""}${
+                      ready ? "" : " is-missing"
+                    }`}
+                    onClick={() => setSelectedModeId(m.id)}
+                    title={ready ? m.desc : `引擎未就绪：${m.desc}`}
+                  >
+                    <span className="mode-label">{m.label}</span>
+                    {!ready && <span className="mode-tag">未就绪</span>}
+                  </button>
+                );
+              })
+            )}
           </div>
         ))}
 
@@ -507,6 +569,23 @@ export default function App() {
       </aside>
 
       <main className="main">
+        <div className="template-bar">
+          <span className="template-title">展示模板</span>
+          <div className="template-chips">
+            {templateModes.map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`chip${m.id === selectedModeId ? " is-active" : ""}`}
+                onClick={() => loadTemplate(m)}
+                title={m.desc}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        </div>
+
         <div className="mode-bar">
           <div className="mode-bar-text">
             <strong>{mode.label}</strong>

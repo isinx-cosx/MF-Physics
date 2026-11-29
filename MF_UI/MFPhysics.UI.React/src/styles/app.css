@@ -942,3 +942,75 @@ button:disabled {
   color: var(--text-dim);
   font-family: var(--mono);
 }
+
+/* ── 学科 / 维度 / 展示模板 ─────────────────────────────────────────────── */
+
+.dim-select {
+  width: 100%;
+  padding: 5px 6px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 5px;
+  font-size: 12px;
+  font-family: inherit;
+}
+
+.group-hint {
+  margin-top: 5px;
+  font-size: 10px;
+  line-height: 1.5;
+  color: var(--text-dim);
+}
+
+.template-bar {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 12px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+
+.template-title {
+  flex: none;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-dim);
+  letter-spacing: 0.5px;
+}
+
+.template-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.chip {
+  padding: 3px 10px;
+  font-size: 11px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+}
+
+.chip:hover {
+  background: var(--bg-hover);
+}
+
+.chip.is-active {
+  color: var(--accent-text);
+  background: var(--accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+
+/* 模式名不换行：长标签（如"斜面（可调倾角）"）在窄列里会被挤成竖排 */
+.mode-bar-text > span:first-child,
+.mode-bar .mode-label,
+.mode-bar .mode-name {
+  flex: none;
+  white-space: nowrap;
+}

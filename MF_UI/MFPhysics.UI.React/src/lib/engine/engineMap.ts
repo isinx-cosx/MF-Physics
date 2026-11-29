@@ -41,14 +41,39 @@ export type ModeSpec = {
   requires: string[];
 };
 
-export const MODE_GROUPS = ["场景", "世界控制", "引擎诊断"] as const;
+export const MODE_GROUPS = ["经典力学", "世界控制", "引擎诊断"] as const;
+
+/**
+ * 学科 → 子功能（维度）的分层。
+ *
+ * 为什么要有这一层：展示模板会越加越多，平铺在侧边栏里一屏放不下，
+ * 而用户的心智模型是"学科 → 维度 → 模板"。
+ * 于是侧边栏只留**学科 + 维度下拉框**，模板本身移到视口上方的「展示模板」区。
+ *
+ * 目前只支持二维运动，所以 dimensions 只有一项；
+ * 将来加三维只要在这里加一条，侧边栏的选项与模板区会自动跟着变。
+ */
+export type DimensionSpec = { id: string; label: string; group: string };
+export type DisciplineSpec = {
+  id: string;
+  label: string;
+  dimensions: DimensionSpec[];
+};
+
+export const DISCIPLINES: DisciplineSpec[] = [
+  {
+    id: "classical",
+    label: "经典力学",
+    dimensions: [{ id: "2d", label: "二维运动", group: "经典力学" }],
+  },
+];
 
 export const MODES: ModeSpec[] = [
   // ── 场景（纯初始条件，前端拼）──────────────────────────────────────────
   {
     id: "scn_free_fall",
     label: "自由落体",
-    group: "场景",
+    group: "经典力学",
     desc: "无初速下落并弹跳，检验重力积分与恢复系数。",
     kind: "scenario",
     scenario: "free_fall",
@@ -58,7 +83,7 @@ export const MODES: ModeSpec[] = [
   {
     id: "scn_projectile",
     label: "抛体运动",
-    group: "场景",
+    group: "经典力学",
     desc: "斜抛落地，可与解析射程对比。",
     kind: "scenario",
     scenario: "projectile",
@@ -68,7 +93,7 @@ export const MODES: ModeSpec[] = [
   {
     id: "scn_bounce_stack",
     label: "多球弹跳",
-    group: "场景",
+    group: "经典力学",
     desc: "不同材质与半径的球同时下落，对照恢复系数。",
     kind: "scenario",
     scenario: "bounce_stack",
@@ -78,7 +103,7 @@ export const MODES: ModeSpec[] = [
   {
     id: "scn_elastic_collision",
     label: "弹性碰撞",
-    group: "场景",
+    group: "经典力学",
     desc: "等质量正碰，e=1、无重力无阻尼：碰后速度互换，动量守恒。",
     kind: "scenario",
     scenario: "elastic_collision",
@@ -88,7 +113,7 @@ export const MODES: ModeSpec[] = [
   {
     id: "scn_spring",
     label: "弹簧振子",
-    group: "场景",
+    group: "经典力学",
     desc: "胡克力 F=-k·Δx，在重力平衡点附近振动，总能量含弹性势能。",
     kind: "scenario",
     scenario: "spring_oscillator",
@@ -99,7 +124,7 @@ export const MODES: ModeSpec[] = [
   {
     id: "scn_pendulum",
     label: "单摆",
-    group: "场景",
+    group: "经典力学",
     desc: "绳长 4 m 从水平释放；距离约束不可伸长，周期 T=2π√(L/g)。",
     kind: "scenario",
     scenario: "pendulum",
@@ -114,7 +139,7 @@ export const MODES: ModeSpec[] = [
   {
     id: "scn_incline",
     label: "斜面（可调倾角）",
-    group: "场景",
+    group: "经典力学",
     desc: "三角形斜面 + 方块。改倾角立即重载：N 垂直斜面、f 沿斜面随之改变；超过临界角 atan(μs) 自动滑下。",
     kind: "scenario",
     scenario: "incline",
