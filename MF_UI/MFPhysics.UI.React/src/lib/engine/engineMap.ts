@@ -50,7 +50,7 @@ export const MODE_GROUPS = ["经典力学", "世界控制", "引擎诊断"] as c
  * 而用户的心智模型是"学科 → 维度 → 模板"。
  * 于是侧边栏只留**学科 + 维度下拉框**，模板本身移到视口上方的「展示模板」区。
  *
- * 目前只支持二维运动，所以 dimensions 只有一项；
+ * 目前只支持一维运动，所以 dimensions 只有一项；
  * 将来加三维只要在这里加一条，侧边栏的选项与模板区会自动跟着变。
  */
 export type DimensionSpec = { id: string; label: string; group: string };
@@ -64,7 +64,7 @@ export const DISCIPLINES: DisciplineSpec[] = [
   {
     id: "classical",
     label: "经典力学",
-    dimensions: [{ id: "2d", label: "二维运动", group: "经典力学" }],
+    dimensions: [{ id: "1d", label: "一维运动", group: "经典力学" }],
   },
 ];
 
