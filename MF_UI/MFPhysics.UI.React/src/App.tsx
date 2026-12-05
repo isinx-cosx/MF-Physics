@@ -583,7 +583,7 @@ export default function App() {
   const runLabel = mode.kind === "scenario" ? "载入场景" : "运行";
 
   return (
-    <div className="app">
+    <div className={`app${PAGE_BY_MODE[selectedModeId] ? " is-page" : ""}`}>
       <header className="app-header">
         <div className="brand">
           <span className="brand-mark">MF</span>

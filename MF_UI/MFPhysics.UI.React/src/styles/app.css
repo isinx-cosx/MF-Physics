@@ -1266,3 +1266,14 @@ button:disabled {
   overflow: auto;
   padding: 18px 22px 24px;
 }
+
+/* 功能页打开时，右侧两个面板属于渲染页，不该跟着出现。
+   同时把网格从 4 列收成 2 列，否则右边会留下两块空白。 */
+.app.is-page {
+  grid-template-columns: 196px minmax(0, 1fr);
+}
+
+.app.is-page .rightbar,
+.app.is-page .rightbar2 {
+  display: none;
+}
