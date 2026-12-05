@@ -143,8 +143,14 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     let changed = (cw, ch) != *last;
     *last = (cw, ch);
 
-    let pane_w = 520.min((cw - 240).max(1)).max(1);
-    let x = cw - pane_w;
+    // 三维视口放在**工作区**（和二维画布同一个位置），不贴右边。
+    // 左侧让出侧边栏 196 px，顶部让出页头 + 工具条，底部让出页脚。
+    const SIDEBAR: i32 = 196;
+    const TOP: i32 = 150;
+    const BOTTOM: i32 = 44;
+    let x = SIDEBAR;
+    let pane_w = (cw - SIDEBAR - 12).max(1);
+    let pane_h = (ch - TOP - BOTTOM).max(1);
 
     // SAFETY: 三个句柄都是本进程内已创建的窗口。
     unsafe {
@@ -154,24 +160,16 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
             child,
             Some(HWND_TOP),
             x,
-            0,
+            TOP,
             pane_w,
-            ch,
+            pane_h,
             SWP_NOACTIVATE,
         );
-        let _ = SetWindowPos(
-            divider,
-            Some(HWND_TOP),
-            x - 2,
-            0,
-            2,
-            ch,
-            SWP_NOACTIVATE,
-        );
+        // 分隔线不再需要：视口在工作区内部
     }
     if changed {
         // SAFETY: 渲染器已初始化。
-        unsafe { mr_resize(pane_w, ch) };
+        unsafe { mr_resize(pane_w, pane_h) };
         crate::logging::info(&format!(
             "3D 视口调整：{pane_w}x{ch} @ x={x}（客户区 {cw}x{ch}）"
         ));
@@ -193,8 +191,14 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     // 显示区**固定 520 px**（要求 ≥ 500），其余全给 WebView2。
     // 用百分比的话窗口一缩就可能低于 500 —— 而 3D 区域小于 500 时
     // 相机取景与拾取都会明显失真。
-    let pane_w = 520.min((cw - 240).max(1)).max(1);
-    let x = cw - pane_w;
+    // 三维视口放在**工作区**（和二维画布同一个位置），不贴右边。
+    // 左侧让出侧边栏 196 px，顶部让出页头 + 工具条，底部让出页脚。
+    const SIDEBAR: i32 = 196;
+    const TOP: i32 = 150;
+    const BOTTOM: i32 = 44;
+    let x = SIDEBAR;
+    let pane_w = (cw - SIDEBAR - 12).max(1);
+    let pane_h = (ch - TOP - BOTTOM).max(1);
 
     // 分隔线：2 px 蚀刻竖线，正好落在显示区与浮窗区之间。
     // 仍用 STATIC 预定义类（SS_ETCHEDVERT），不引入自注册窗口类。
