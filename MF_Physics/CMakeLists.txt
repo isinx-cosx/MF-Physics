@@ -94,6 +94,14 @@ if(MSVC)
 endif()
 add_test(NAME physics COMMAND test_physics)
 
+# compute/ 地基层的自检：纯头文件，不链接引擎 DLL
+add_executable(test_compute tests/test_compute.cpp)
+target_include_directories(test_compute PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(test_compute PRIVATE /utf-8 /W4)
+endif()
+add_test(NAME compute COMMAND test_compute)
+
 # 通用调用探针（非回归）：不必启动宿主就能观察引擎真实返回
 add_executable(probe_call tests/probe_call.cpp)
 target_link_libraries(probe_call PRIVATE mf_physics mf_physics_core)

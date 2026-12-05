@@ -93,7 +93,7 @@ if errorlevel 1 goto fail_dll
 
 REM ---- tests and probe (exercise the real DLL boundary) --------------------
 echo [cc] tests
-cl %CFLAGS% "%SRC%\tests\test_contract.cpp" "%SRC%\tests\test_physics.cpp" "%SRC%\tests\probe_call.cpp"
+cl %CFLAGS% "%SRC%\tests\test_contract.cpp" "%SRC%\tests\test_physics.cpp" "%SRC%\tests\test_compute.cpp" "%SRC%\tests\probe_call.cpp"
 if errorlevel 1 goto fail_testcc
 
 echo [ld] test_contract.exe
@@ -103,6 +103,11 @@ if errorlevel 1 goto fail_testld
 echo [ld] test_physics.exe
 link /nologo /OUT:"%BIN%\test_physics.exe" test_physics.obj "%LIBD%\mf_physics.lib"
 if errorlevel 1 goto fail_physld
+
+REM test_compute 只用头文件里的 compute/ 地基，不链接引擎 DLL
+echo [ld] test_compute.exe
+link /nologo /OUT:"%BIN%\test_compute.exe" test_compute.obj
+if errorlevel 1 goto fail_compld
 
 echo [ld] probe_call.exe
 link /nologo /OUT:"%BIN%\probe_call.exe" probe_call.obj "%LIBD%\mf_physics.lib"
@@ -137,6 +142,10 @@ exit /b 1
 :fail_physld
 popd
 echo [ERROR] physics test link failed
+exit /b 1
+:fail_compld
+popd
+echo [ERROR] compute test link failed
 exit /b 1
 :fail_probeld
 popd
