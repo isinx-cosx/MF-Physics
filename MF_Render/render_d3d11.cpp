@@ -66,6 +66,7 @@ struct GpuState {
     UINT instance_capacity = 0;
 
     ID3D11Buffer* cb_frame = nullptr;
+    ID3D11RasterizerState* raster = nullptr;
 
     int width = 0;
     int height = 0;
@@ -148,6 +149,7 @@ void release_all() {
     safe_release(g.ib_cube);
     safe_release(g.vb_instance);
     safe_release(g.cb_frame);
+    safe_release(g.raster);
     safe_release(g.layout);
     safe_release(g.vs);
     safe_release(g.ps);
@@ -503,6 +505,22 @@ int mr_init(void* hwnd, int width, int height) {
         return 11;
     }
 
+    // 关闭背面剔除。
+    //
+    // 为什么：立方体的索引绕序一旦与 D3D 的"正面"约定相反，整个场景会被
+    // 剔除干净 —— 画面只剩清屏色，看起来像"什么都没画"，
+    // 但 API 全都返回成功。这个坑排查成本极高，教学场景也不需要剔除。
+    D3D11_RASTERIZER_DESC rd = {};
+    rd.FillMode = D3D11_FILL_SOLID;
+    rd.CullMode = D3D11_CULL_NONE;
+    rd.DepthClipEnable = TRUE;
+    hr = g.device->CreateRasterizerState(&rd, &g.raster);
+    if (FAILED(hr)) {
+        set_error("创建光栅化状态失败", hr);
+        release_all();
+        return 12;
+    }
+
     g.width = width;
     g.height = height;
     std::snprintf(g_backend, sizeof(g_backend), "D3D11 (%s)", g.warp ? "WARP" : "hardware");
@@ -594,6 +612,7 @@ int mr_render_frame(const MrFrameDesc* desc) {
         vp.MaxDepth = 1.0f;
         g.ctx->RSSetViewports(1, &vp);
 
+        g.ctx->RSSetState(g.raster);
         g.ctx->IASetInputLayout(g.layout);
         g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 

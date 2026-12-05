@@ -14,7 +14,7 @@ use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, SetWindowPos, SetWindowTextW, SWP_NOZORDER, WINDOW_EX_STYLE,
+    CreateWindowExW, GetClientRect, SetWindowPos, SetWindowTextW, HWND_TOP, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE,
     WINDOW_STYLE, WS_CHILD,
     WS_CLIPSIBLINGS,
     WS_VISIBLE,
@@ -137,9 +137,10 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     }
     let cw = rc.right - rc.left;
     let ch = rc.bottom - rc.top;
-    if cw <= 0 || ch <= 0 || (cw, ch) == *last {
+    if cw <= 0 || ch <= 0 {
         return;
     }
+    let changed = (cw, ch) != *last;
     *last = (cw, ch);
 
     let pane_w = 520.min((cw - 240).max(1)).max(1);
@@ -147,11 +148,34 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
 
     // SAFETY: 三个句柄都是本进程内已创建的窗口。
     unsafe {
-        let _ = SetWindowPos(child, None, x, 0, pane_w, ch, SWP_NOZORDER);
-        let _ = SetWindowPos(divider, None, x - 2, 0, 2, ch, SWP_NOZORDER);
-        mr_resize(pane_w, ch);
+        // HWND_TOP：WebView2 在窗口撑满时会把自己抬到最前，
+        // 不主动置顶的话原生视口会被整块盖住 —— 表现就是"什么都没有"。
+        let _ = SetWindowPos(
+            child,
+            Some(HWND_TOP),
+            x,
+            0,
+            pane_w,
+            ch,
+            SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            divider,
+            Some(HWND_TOP),
+            x - 2,
+            0,
+            2,
+            ch,
+            SWP_NOACTIVATE,
+        );
     }
-    crate::logging::info(&format!("3D 视口随窗口调整：{pane_w}x{ch} @ x={x}（客户区 {cw}x{ch}）"));
+    if changed {
+        // SAFETY: 渲染器已初始化。
+        unsafe { mr_resize(pane_w, ch) };
+        crate::logging::info(&format!(
+            "3D 视口调整：{pane_w}x{ch} @ x={x}（客户区 {cw}x{ch}）"
+        ));
+    }
 }
 
 pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
@@ -302,7 +326,7 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
             let mut proj = [0f32; 16];
             loop {
                 tick = tick.wrapping_add(1);
-                if tick % 20 == 0 {
+                if tick % 5 == 0 {
                     set_title(
                         HWND(main_raw as *mut c_void),
                         &format!("MF-Physics — 3D: {body_count} 个实例"),
