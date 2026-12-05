@@ -111,7 +111,7 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     }
     *last = (cw, ch);
 
-    let pane_w = 520.min(cw / 2).max(1);
+    let pane_w = 520.min((cw - 240).max(1)).max(1);
     let x = cw - pane_w;
 
     // SAFETY: 三个句柄都是本进程内已创建的窗口。
@@ -138,7 +138,7 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     // 显示区**固定 520 px**（要求 ≥ 500），其余全给 WebView2。
     // 用百分比的话窗口一缩就可能低于 500 —— 而 3D 区域小于 500 时
     // 相机取景与拾取都会明显失真。
-    let pane_w = 520.min(cw / 2).max(1);
+    let pane_w = 520.min((cw - 240).max(1)).max(1);
     let x = cw - pane_w;
 
     // 分隔线：2 px 蚀刻竖线，正好落在显示区与浮窗区之间。
