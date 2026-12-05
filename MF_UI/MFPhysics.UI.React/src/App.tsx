@@ -86,7 +86,7 @@ function csvRow(step: number, time: number, b: BodySnapshot): string {
 
 export default function App() {
   const [status, setStatus] = useState<EngineStatus>(() => probeEngine());
-  const [selectedModeId, setSelectedModeId] = useState<string>("scn_free_fall");
+  const [selectedModeId, setSelectedModeId] = useState<string>(DEFAULT_WORK_MODE);
   /** 当前学科下的子功能（维度）。目前只有「平面运动」一项。 */
   const [dimensionId, setDimensionId] = useState<string>("planar");
   /** 当前选中的学科块。以后加流体力学/电磁学等，在这里多几个 id。 */
@@ -608,7 +608,14 @@ export default function App() {
                   <button
                     key={d.id}
                     type="button"
-                    className={`mode${d.id === disciplineId ? " is-active" : ""}`}
+                    className={`mode${
+                      d.id === disciplineId &&
+                      modesOf(d.dimensions[0]?.group ?? "").some(
+                        (m) => m.id === selectedModeId,
+                      )
+                        ? " is-active"
+                        : ""
+                    }`}
                     onClick={() => {
                       setDisciplineId(d.id);
                       const dim = d.dimensions[0];
