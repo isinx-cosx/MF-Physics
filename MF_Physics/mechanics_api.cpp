@@ -16,6 +16,7 @@
 #include "registry.hpp"
 
 #include "core/body.hpp"
+#include "core3d/world3d.hpp"
 #include "core/integrator.hpp"
 #include "core/vec.hpp"
 #include "core/world.hpp"
@@ -189,6 +190,17 @@ Value world_header(const World& w) {
     o.set("pulleys", std::move(pulls));
 
     return o;
+}
+
+/**
+ * 三维世界只有一个实例。
+ *
+ * 与 2D 的 `mf::world()` 保持一致：真值唯一，前端每帧拿全量快照。
+ * 多世界会立刻带来"哪个是当前"的同步问题。
+ */
+mf::r3::World3D& world3d_instance() {
+    static mf::r3::World3D w;
+    return w;
 }
 
 void register_all() {
@@ -757,6 +769,126 @@ void register_all() {
                 return out;
             },
             "{id: int}"));
+
+    /* ── 三维运动（core3d）：球 / 棱柱 / 地面 ─────────────────────────── */
+
+    mf::registry::register_function(
+        "world3d_create",
+        make_handler(
+            [](const Value& args) -> Value {
+                mf::r3::World3D& w = world3d_instance();
+                w.gravity = {0.0, get_double_opt(args, "gravity_y", -9.81), 0.0};
+                w.ground_enabled = get_bool_opt(args, "ground_enabled", true);
+                w.ground_y = get_double_opt(args, "ground_y", 0.0);
+                w.ground_friction = get_double_opt(args, "ground_friction", 0.6);
+                w.ground_restitution = get_double_opt(args, "ground_restitution", 0.2);
+                if (get_bool_opt(args, "reset", false)) w.reset();
+                return Value(static_cast<long long>(w.bodies.size()));
+            },
+            "{gravity_y?: number, ground_enabled?: bool, ground_y?: number, reset?: bool}"));
+
+    mf::registry::register_function(
+        "world3d_add_sphere",
+        make_handler(
+            [](const Value& args) -> Value {
+                mf::r3::World3D& w = world3d_instance();
+                const double radius = get_double_opt(args, "radius", 0.5);
+                const double mass = get_double_opt(args, "mass", 1.0);
+                if (!(radius > 0.0)) throw arg_error("radius 必须为正数");
+                if (!(mass > 0.0)) throw arg_error("mass 必须为正数");
+                mf::r3::Body3D b = mf::r3::make_sphere(get_double_opt(args, "x", 0.0),
+                                                      get_double_opt(args, "y", 1.0),
+                                                      get_double_opt(args, "z", 0.0), radius,
+                                                      mass);
+                b.velocity = {get_double_opt(args, "vx", 0.0), get_double_opt(args, "vy", 0.0),
+                              get_double_opt(args, "vz", 0.0)};
+                b.restitution = get_double_opt(args, "restitution", 0.3);
+                b.friction_kinetic = get_double_opt(args, "friction", 0.4);
+                b.is_static = get_bool_opt(args, "static", false);
+                return Value(static_cast<long long>(w.add_body(b)));
+            },
+            "{x,y,z,radius,mass,vx,vy,vz,restitution,friction,static}"));
+
+    mf::registry::register_function(
+        "world3d_add_box",
+        make_handler(
+            [](const Value& args) -> Value {
+                mf::r3::World3D& w = world3d_instance();
+                const mf::r3::Vec3 half{get_double_opt(args, "hx", 0.5),
+                                        get_double_opt(args, "hy", 0.5),
+                                        get_double_opt(args, "hz", 0.5)};
+                if (!(half.x > 0.0 && half.y > 0.0 && half.z > 0.0)) {
+                    throw arg_error("hx/hy/hz（半尺寸）必须为正数");
+                }
+                const double mass = get_double_opt(args, "mass", 1.0);
+                if (!(mass > 0.0)) throw arg_error("mass 必须为正数");
+                mf::r3::Body3D b = mf::r3::make_box(get_double_opt(args, "x", 0.0),
+                                                   get_double_opt(args, "y", 1.0),
+                                                   get_double_opt(args, "z", 0.0), half, mass);
+                b.orientation = mf::r3::quat_from_axis_angle(
+                    {0.0, 1.0, 0.0}, get_double_opt(args, "angle_y", 0.0));
+                b.restitution = get_double_opt(args, "restitution", 0.2);
+                b.friction_kinetic = get_double_opt(args, "friction", 0.4);
+                b.is_static = get_bool_opt(args, "static", false);
+                return Value(static_cast<long long>(w.add_body(b)));
+            },
+            "{x,y,z,hx,hy,hz,angle_y,mass,static}"));
+
+    mf::registry::register_function(
+        "world3d_step",
+        make_handler(
+            [](const Value& args) -> Value {
+                mf::r3::World3D& w = world3d_instance();
+                const double dt = get_double(args, "dt");
+                if (!(dt > 0.0)) throw arg_error("dt 必须为正数（秒）");
+                const long long substeps =
+                    get_int_opt_bounded(args, "substeps", 4, 1, 64, "子步数");
+                w.step(dt, static_cast<int>(substeps));
+                Value out = Value::make_object();
+                out.set("bodyCount", Value(static_cast<long long>(w.bodies.size())));
+                out.set("finite", Value(w.all_finite()));
+                out.set("kineticEnergy", Value(w.kinetic_energy()));
+                return out;
+            },
+            "{dt: number, substeps?: int}"));
+
+    mf::registry::register_function(
+        "world3d_state",
+        make_handler(
+            [](const Value&) -> Value {
+                mf::r3::World3D& w = world3d_instance();
+                Value arr = Value::make_array();
+                for (const mf::r3::Body3D& b : w.bodies) {
+                    Value item = Value::make_object();
+                    item.set("id", Value(static_cast<long long>(b.id)));
+                    item.set("x", Value(b.position.x));
+                    item.set("y", Value(b.position.y));
+                    item.set("z", Value(b.position.z));
+                    item.set("qx", Value(b.orientation.x));
+                    item.set("qy", Value(b.orientation.y));
+                    item.set("qz", Value(b.orientation.z));
+                    item.set("qw", Value(b.orientation.w));
+                    item.set("vx", Value(b.velocity.x));
+                    item.set("vy", Value(b.velocity.y));
+                    item.set("vz", Value(b.velocity.z));
+                    item.set("radius", Value(b.radius));
+                    item.set("hx", Value(b.half.x));
+                    item.set("hy", Value(b.half.y));
+                    item.set("hz", Value(b.half.z));
+                    item.set("shape",
+                             Value(b.shape == mf::r3::Shape3D::Sphere ? "sphere" : "box"));
+                    item.set("static", Value(b.is_static));
+                    arr.push_back(item);
+                }
+                Value root = Value::make_object();
+                root.set("bodies", arr);
+                root.set("bodyCount", Value(static_cast<long long>(w.bodies.size())));
+                root.set("finite", Value(w.all_finite()));
+                return root;
+            },
+            "{}"));
+
+    /* ── 三维运动结束 ─────────────────────────────────────────────────── */
 }
 
 struct Registrar {

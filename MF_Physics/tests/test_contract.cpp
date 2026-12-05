@@ -40,7 +40,7 @@ void check(bool cond, const std::string& what) {
 //              world_add_body, world_remove_body, world_set_body,
 //              world_add_spring, world_add_constraint, world_add_pulley,
 //              world_step, world_state, world_forces
-constexpr int kExpectedActionCount = 13;
+constexpr int kExpectedActionCount = 18;
 
 std::string call(const std::string& name, const std::string& args) {
     std::vector<char> buf(4 * 1024 * 1024);
