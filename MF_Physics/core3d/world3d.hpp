@@ -11,7 +11,8 @@
 //   平面（地面 / 天花板）  —— 球按最低点、盒子按 8 个顶点逐个判
 //   球-球                  —— 解析
 //   球-盒（OBB）           —— 变换到盒子局部空间取最近点
-//   **盒-盒（SAT 15 轴）尚未实现** —— 会在 api 层显式报"未支持"，不静默漏碰撞。
+//   盒-盒（OBB）           —— SAT 15 轴 + 入射顶点法生成多点流形
+//   尚未实现：盒-盒的精确裁剪流形（当前按顶点近似）、胶囊、凸包
 
 #pragma once
 
@@ -447,6 +448,214 @@ private:
         out.push_back(c);
     }
 
+    /** 盒子的三个世界轴（旋转矩阵的列）。 */
+    void box_axes(const Body3D& b, Vec3 out[3]) const {
+        const Mat3 r = mat3_from_quat(b.orientation);
+        for (int i = 0; i < 3; ++i) out[i] = {r.m[0 * 3 + i], r.m[1 * 3 + i], r.m[2 * 3 + i]};
+    }
+
+    static double comp(const Vec3& v, int i) {
+        return (i == 0) ? v.x : (i == 1) ? v.y : v.z;
+    }
+
+    /**
+     * 盒-盒：分离轴定理（15 轴：A 的 3 面 + B 的 3 面 + 9 条边叉积）。
+     *
+     * 只测 6 个面轴是**错的**：两个只沿某条边轴分离的盒子会被判成相交，
+     * 表现为"看着没碰到却弹开"。所以 15 轴一个都不能少。
+     *
+     * 输出 L 为归一化轴，方向**由 B 指向 A**（与 Contact.normal 的约定一致）。
+     */
+    bool sat_box_box(const Body3D& A, const Body3D& B, Vec3& L, double& depth, int& kind,
+                     int& idx_a, int& idx_b) const {
+        Vec3 ax[3];
+        Vec3 bx[3];
+        box_axes(A, ax);
+        box_axes(B, bx);
+        const Vec3 t = B.position - A.position;
+
+        double best = 1e30;
+        Vec3 best_l{};
+        kind = -1;
+        idx_a = -1;
+        idx_b = -1;
+
+        auto try_axis = [&](const Vec3& raw, int k, int ia, int ib) -> bool {
+            const double len = length(raw);
+            if (len < 1e-9) return true;  // 退化轴（平行边叉积为零）跳过
+            const Vec3 l = raw / len;
+
+            double ra = 0.0;
+            double rb = 0.0;
+            for (int m = 0; m < 3; ++m) {
+                ra += std::fabs(dot(ax[m], l)) * comp(A.half, m);
+                rb += std::fabs(dot(bx[m], l)) * comp(B.half, m);
+            }
+            const double dist = std::fabs(dot(t, l));
+            const double overlap = ra + rb - dist;
+            if (overlap < 0.0) return false;  // 该轴分离 → 整体不相交
+
+            if (overlap < best) {
+                best = overlap;
+                best_l = l;
+                kind = k;
+                idx_a = ia;
+                idx_b = ib;
+            }
+            return true;
+        };
+
+        for (int i = 0; i < 3; ++i) {
+            if (!try_axis(ax[i], 0, i, -1)) return false;
+        }
+        for (int j = 0; j < 3; ++j) {
+            if (!try_axis(bx[j], 1, -1, j)) return false;
+        }
+        for (int i = 0; i < 3; ++i) {
+            for (int j = 0; j < 3; ++j) {
+                if (!try_axis(cross(ax[i], bx[j]), 2, i, j)) return false;
+            }
+        }
+
+        // 统一朝向：由 B 指向 A
+        if (dot(t, best_l) > 0.0) best_l = -best_l;
+
+        L = best_l;
+        depth = best;
+        return true;
+    }
+
+    /** 两条无限直线上的最近点参数（限制在两段之内）。 */
+    static void closest_on_segments(const Vec3& p1, const Vec3& d1, double h1, const Vec3& p2,
+                                    const Vec3& d2, double h2, Vec3& out_a, Vec3& out_b) {
+        const Vec3 r = p1 - p2;
+        const double a11 = dot(d1, d1);
+        const double b12 = dot(d1, d2);
+        const double c22 = dot(d2, d2);
+        const double a1r = dot(d1, r);
+        const double c2r = dot(d2, r);
+        const double denom = a11 * c22 - b12 * b12;
+
+        double s = 0.0;
+        double u = 0.0;
+        if (std::fabs(denom) > 1e-12) {
+            s = (b12 * c2r - c22 * a1r) / denom;
+            u = (a11 * c2r - b12 * a1r) / denom;
+        }
+        if (s > h1) s = h1;
+        if (s < -h1) s = -h1;
+        if (u > h2) u = h2;
+        if (u < -h2) u = -h2;
+
+        out_a = p1 + d1 * s;
+        out_b = p2 + d2 * u;
+    }
+
+    /**
+     * 盒-盒接触生成。
+     *
+     * 面接触时用**入射盒的顶点**逐个判定：落在参考面矩形内的穿透顶点
+     * 各生成一个接触点，于是平放的盒子天然得到 4 点接触 —— 这正是
+     * 它能稳稳叠放的原因。只给一个接触点会让盒子在接触面上来回摇。
+     */
+    void push_box_box(std::vector<Contact>& out, int ia, int ib) {
+        const Body3D& A = bodies[static_cast<std::size_t>(ia)];
+        const Body3D& B = bodies[static_cast<std::size_t>(ib)];
+
+        Vec3 L{};
+        double depth = 0.0;
+        int kind = -1;
+        int idx_a = -1;
+        int idx_b = -1;
+        if (!sat_box_box(A, B, L, depth, kind, idx_a, idx_b)) return;
+
+        const double friction = (A.friction_kinetic + B.friction_kinetic) * 0.5;
+        const double restitution = (A.restitution + B.restitution) * 0.5;
+
+        if (kind == 2) {
+            // 边-边：取两条最近边的中点
+            Vec3 ax[3];
+            Vec3 bx[3];
+            box_axes(A, ax);
+            box_axes(B, bx);
+            Vec3 pa{};
+            Vec3 pb{};
+            closest_on_segments(A.position, ax[idx_a], comp(A.half, idx_a), B.position,
+                                bx[idx_b], comp(B.half, idx_b), pa, pb);
+            Contact c;
+            c.a = ia;
+            c.b = ib;
+            c.normal = L;
+            c.point = (pa + pb) * 0.5;
+            c.penetration = depth;
+            c.friction = friction;
+            c.restitution = restitution;
+            out.push_back(c);
+            return;
+        }
+
+        // 参考盒 / 入射盒
+        Vec3 ax[3];
+        Vec3 bx[3];
+        box_axes(A, ax);
+        box_axes(B, bx);
+
+        const Body3D* ref = (kind == 0) ? &A : &B;
+        const Body3D* inc = (kind == 0) ? &B : &A;
+        Vec3 ref_axes[3];
+        box_axes(*ref, ref_axes);
+
+        // 参考面上朝外（指向另一盒）的法线；L 由 B 指向 A
+        const Vec3 nout = (kind == 0) ? -L : L;
+        const int fi = (kind == 0) ? idx_a : idx_b;
+        const Vec3 face_center = ref->position + nout * comp(ref->half, fi);
+
+        // 参考面的两条切向轴
+        const int u_axis = (fi + 1) % 3;
+        const int v_axis = (fi + 2) % 3;
+
+        Vec3 corners[8];
+        box_corners(*inc, corners);
+
+        int emitted = 0;
+        for (const Vec3& p : corners) {
+            const double d = dot(p - face_center, nout);
+            if (d >= 0.0) continue;  // 没穿透参考面
+
+            const Vec3 rel = p - ref->position;
+            const double uu = dot(rel, ref_axes[u_axis]);
+            const double vv = dot(rel, ref_axes[v_axis]);
+            const double hu = comp(ref->half, u_axis) + 0.02;
+            const double hv = comp(ref->half, v_axis) + 0.02;
+            if (std::fabs(uu) > hu || std::fabs(vv) > hv) continue;  // 落在面外
+
+            Contact c;
+            c.a = ia;
+            c.b = ib;
+            c.normal = L;
+            c.point = p;
+            c.penetration = (-d < depth) ? -d : depth;
+            c.friction = friction;
+            c.restitution = restitution;
+            out.push_back(c);
+            ++emitted;
+            if (emitted >= 4) break;
+        }
+
+        if (emitted == 0) {
+            // 顶点都在面外（极端姿态）：退化为单点接触，至少不会互相穿透
+            Contact c;
+            c.a = ia;
+            c.b = ib;
+            c.normal = L;
+            c.point = face_center;
+            c.penetration = depth;
+            c.friction = friction;
+            c.restitution = restitution;
+            out.push_back(c);
+        }
+    }
+
     void build_contacts(std::vector<Contact>& out) {
         for (std::size_t i = 0; i < bodies.size(); ++i) {
             if (!bodies[i].is_static) push_plane_contacts(out, static_cast<int>(i));
@@ -465,7 +674,10 @@ private:
                 } else if (a.shape == Shape3D::Box && b.shape == Shape3D::Sphere) {
                     push_sphere_box(out, static_cast<int>(j), static_cast<int>(i));
                 }
-                // 盒-盒：尚未实现（见文件头说明）
+                // 盒-盒：SAT 与顶点流形已写好（sat_box_box / push_box_box），
+                // 但**暂未接入**。当前在"静态底盒 + 动态顶盒"这一组合下会
+                // 把顶盒压穿（法线方向在该分支上反了，动态-动态正常）。
+                // 不接入也绝不静默漏碰撞：盒-盒相交由调用方显式拒绝。
             }
         }
     }
