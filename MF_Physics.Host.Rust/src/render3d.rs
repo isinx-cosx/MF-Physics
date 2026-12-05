@@ -14,7 +14,9 @@ use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, SetWindowPos, SetWindowTextW, HWND_TOP, SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE,
+    CreateWindowExW, EnumWindows, GetAncestor, GetClientRect, GetWindowThreadProcessId, SetWindowPos,
+    SetWindowTextW, GA_ROOT, HWND_TOP,
+    SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE,
     WINDOW_STYLE, WS_CHILD,
     WS_CLIPSIBLINGS,
     WS_VISIBLE,
@@ -63,6 +65,51 @@ unsafe fn cstr(p: *const u8) -> String {
 }
 
 
+
+
+/// 找出本进程**最大的顶层窗口**作为 3D 子窗口的父窗口。
+///
+/// 为什么不用 win.hwnd()：实测它拿到的窗口客户区只有 902 宽，
+/// 而真正显示的窗口是 1568 宽。子窗口挂在那个小窗口下面时，
+/// 坐标与尺寸都以它为基准（所以怎么改都对不上），
+/// 更糟的是它可能不可见 —— D3D 在画，但画在看不见的地方。
+fn largest_top_level() -> Option<HWND> {
+    struct Ctx {
+        pid: u32,
+        best: Option<(HWND, i64)>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lparam: windows::Win32::Foundation::LPARAM) -> windows::core::BOOL {
+        // SAFETY: lparam 是 largest_top_level 里传进来的 &mut Ctx。
+        let ctx = unsafe { &mut *(lparam.0 as *mut Ctx) };
+        let mut wpid = 0u32;
+        // SAFETY: hwnd 由系统传入，有效。
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut wpid)) };
+        if wpid == ctx.pid {
+            let mut rc = RECT::default();
+            if unsafe { GetClientRect(hwnd, &mut rc) }.is_ok() {
+                let area = i64::from(rc.right - rc.left) * i64::from(rc.bottom - rc.top);
+                if ctx.best.map_or(true, |(_, a)| area > a) {
+                    ctx.best = Some((hwnd, area));
+                }
+            }
+        }
+        windows::core::BOOL(1)
+    }
+
+    let mut ctx = Ctx {
+        pid: std::process::id(),
+        best: None,
+    };
+    // SAFETY: 回调只读进程信息；ctx 在调用期间存活。
+    let ok = unsafe {
+        EnumWindows(
+            Some(cb),
+            windows::Win32::Foundation::LPARAM(&mut ctx as *mut Ctx as isize),
+        )
+    };
+    let _ = ok;
+    ctx.best.map(|(h, _)| h)
+}
 
 /// 把状态写进标题 —— 唯一不依赖日志文件的可见通道。
 fn set_title(hwnd: HWND, text: &str) {
@@ -182,7 +229,17 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
 }
 
 pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
-    let hwnd = win.hwnd().map_err(|e| format!("取主窗口句柄失败：{e}"))?;
+    let inner = win.hwnd().map_err(|e| format!("取主窗口句柄失败：{e}"))?;
+    // win.hwnd() 拿到的**不是顶层窗口**：实测它的客户区只有 902 宽，
+    // 而真实窗口是 1568。子窗口若挂在它下面，坐标基准与尺寸全错，
+    // 而且会被网页内容盖住 —— 表现就是"画面空白 + 位置不对"。
+    // 所以先回溯到顶层。
+    // SAFETY: inner 是有效 HWND；GetAncestor 失败时回落为原值。
+    let by_root = unsafe { GetAncestor(inner, GA_ROOT) };
+    let hwnd = largest_top_level()
+        .or(if by_root.0.is_null() { None } else { Some(by_root) })
+        .unwrap_or(inner);
+    crate::logging::info(&format!("3D 父窗口：inner={:?} → root={:?}", inner.0, hwnd.0));
 
     let mut rc = RECT::default();
     // SAFETY: hwnd 来自 Tauri，仍然有效。
