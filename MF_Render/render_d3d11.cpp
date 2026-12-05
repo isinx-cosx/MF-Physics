@@ -1,12 +1,23 @@
-// render_d3d11.cpp — D3D11 渲染器实现（S0：设备 + 交换链 + 清屏）。
+// render_d3d11.cpp — D3D11 渲染器实现。
 //
-// S0 只做"能把一帧画出来"这一件事，故意不含任何几何与着色器：
-// 先确认在这台机器（以及受限环境）上 D3D11 设备与交换链确实能建起来，
-// 再往上长实例化管线。否则出了问题分不清是 GPU 不可用还是渲染代码写错。
+// 阶段：
+//   S0  设备 + 交换链 + 清屏                         ✔
+//   S1  实例化管线：一个立方体几何 × N 个实例        ← 本文件当前阶段
+//
+// 设计要点：
+//   · **一个 draw call 画完所有实例**（DrawIndexedInstanced），
+//     实例数据由调用方提供，渲染器只读，不做任何物理计算。
+//   · 实例缓冲是"每帧上传"的动态缓冲：CPU 侧指针直接 memcpy 进 mapped 内存，
+//     这是不可避免的 GPU 上传，但**不是**跨语言/序列化拷贝。
+//   · 着色器在初始化时用 D3DCompile 从源码字符串编译，
+//     免掉 fxc.exe 依赖（受限环境里少一个构建环节）。
+//     代价是依赖系统的 d3dcompiler_47.dll（Win10+ 自带）。
+//     RENDER3D.md 里写的"构建期预编译"作为后续优化，不影响正确性。
 
 #include "render_api.h"
 
 #include <d3d11.h>
+#include <d3dcompiler.h>  // D3DCompile / D3DCOMPILE_* —— 少了它只有一堆"未声明标识符"
 #include <dxgi1_2.h>
 #include <windows.h>
 
@@ -15,17 +26,50 @@
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+#pragma comment(lib, "d3dcompiler.lib")
 
 namespace {
 
-ID3D11Device* g_device = nullptr;
-ID3D11DeviceContext* g_ctx = nullptr;
-IDXGISwapChain1* g_swap = nullptr;
-ID3D11RenderTargetView* g_rtv = nullptr;
+// ── 实例布局 ────────────────────────────────────────────────────────────────
+// 16 float = 64 B，切成 4 个 float4 作为 4 个 per-instance 输入元素。
+//   [0..3]  pos.xyz, scale.x
+//   [4..7]  quat.xyzw
+//   [8..11] scale.y, scale.z, kind, id
+//   [12..15]color.rgb, flags
+constexpr int kInstanceFloats = 16;
+constexpr UINT kInstanceBytes = kInstanceFloats * sizeof(float);
 
-int g_width = 0;
-int g_height = 0;
-bool g_warp = false;
+struct FrameConstants {
+    float view[16];
+    float proj[16];
+};
+
+struct GpuState {
+    ID3D11Device* device = nullptr;
+    ID3D11DeviceContext* ctx = nullptr;
+    IDXGISwapChain1* swap = nullptr;
+    ID3D11RenderTargetView* rtv = nullptr;
+
+    ID3D11Texture2D* depth_tex = nullptr;
+    ID3D11DepthStencilView* dsv = nullptr;
+
+    ID3D11VertexShader* vs = nullptr;
+    ID3D11PixelShader* ps = nullptr;
+    ID3D11InputLayout* layout = nullptr;
+
+    ID3D11Buffer* vb_cube = nullptr;
+    ID3D11Buffer* ib_cube = nullptr;
+    ID3D11Buffer* vb_instance = nullptr;
+    UINT instance_capacity = 0;
+
+    ID3D11Buffer* cb_frame = nullptr;
+
+    int width = 0;
+    int height = 0;
+    bool warp = false;
+};
+
+GpuState g;
 
 char g_error[512] = {0};
 char g_backend[128] = "uninitialized";
@@ -35,39 +79,267 @@ void set_error(const char* what, HRESULT hr) {
                   static_cast<unsigned long>(hr));
 }
 
-void release_targets() {
-    if (g_rtv) {
-        g_rtv->Release();
-        g_rtv = nullptr;
+void set_error_text(const char* text) {
+    std::snprintf(g_error, sizeof(g_error), "%s", text);
+}
+
+template <typename T>
+void safe_release(T*& p) {
+    if (p) {
+        p->Release();
+        p = nullptr;
     }
+}
+
+void release_targets() {
+    safe_release(g.rtv);
+    safe_release(g.dsv);
+    safe_release(g.depth_tex);
 }
 
 void release_all() {
     release_targets();
-    if (g_swap) {
-        g_swap->Release();
-        g_swap = nullptr;
-    }
-    if (g_ctx) {
-        g_ctx->Release();
-        g_ctx = nullptr;
-    }
-    if (g_device) {
-        g_device->Release();
-        g_device = nullptr;
-    }
+    safe_release(g.vb_cube);
+    safe_release(g.ib_cube);
+    safe_release(g.vb_instance);
+    safe_release(g.cb_frame);
+    safe_release(g.layout);
+    safe_release(g.vs);
+    safe_release(g.ps);
+    safe_release(g.swap);
+    safe_release(g.ctx);
+    safe_release(g.device);
+    g.instance_capacity = 0;
 }
 
-/** 从交换链的 back buffer 重建 RTV。 */
-HRESULT create_rtv() {
-    ID3D11Texture2D* back = nullptr;
-    HRESULT hr = g_swap->GetBuffer(0, __uuidof(ID3D11Texture2D),
-                                   reinterpret_cast<void**>(&back));
+// ── 着色器源码 ──────────────────────────────────────────────────────────────
+//
+// 光照用一个固定方向光做简易 lambert —— S1 的目的是验证实例化通路，
+// 不是做画质。真要做光照/阴影是后面的事。
+const char* kShaderSource = R"HLSL(
+cbuffer FrameCB : register(b0)
+{
+    float4x4 g_view;
+    float4x4 g_proj;
+};
+
+struct VSIn
+{
+    float3 pos    : POSITION;
+    float3 nrm    : NORMAL;
+    float4 ipos   : I_POSSCALE;
+    float4 iquat  : I_QUAT;
+    float4 iscale : I_SCALEKIND;
+    float4 icolor : I_COLOR;
+};
+
+struct VSOut
+{
+    float4 pos : SV_POSITION;
+    float3 col : COLOR;
+};
+
+float3 quat_rotate(float4 q, float3 v)
+{
+    float3 u = q.xyz;
+    float w = q.w;
+    float3 t = 2.0 * cross(u, v);
+    return v + w * t + cross(u, t);
+}
+
+VSOut VSMain(VSIn i)
+{
+    VSOut o;
+    float3 scale = float3(i.ipos.w, i.iscale.x, i.iscale.y);
+
+    float3 local = i.pos * scale;
+    float3 world = i.ipos.xyz + quat_rotate(i.iquat, local);
+
+    float3 n = quat_rotate(i.iquat, i.nrm);
+    n = normalize(n);
+
+    float4 vp = mul(float4(world, 1.0), g_view);
+    o.pos = mul(vp, g_proj);
+
+    float3 L = normalize(float3(0.45, 0.85, 0.35));
+    float d = max(dot(n, L), 0.0) * 0.7 + 0.3;
+    o.col = i.icolor.rgb * d;
+    return o;
+}
+
+float4 PSMain(VSOut i) : SV_TARGET
+{
+    return float4(i.col, 1.0);
+}
+)HLSL";
+
+HRESULT compile_shaders() {
+    ID3DBlob* vs_blob = nullptr;
+    ID3DBlob* ps_blob = nullptr;
+    ID3DBlob* err_blob = nullptr;
+
+    const UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+
+    HRESULT hr = D3DCompile(kShaderSource, std::strlen(kShaderSource), "inline.hlsl",
+                            nullptr, nullptr, "VSMain", "vs_5_0", flags, 0, &vs_blob,
+                            &err_blob);
+    if (FAILED(hr)) {
+        set_error_text(err_blob ? static_cast<const char*>(err_blob->GetBufferPointer())
+                                : "顶点着色器编译失败");
+        safe_release(err_blob);
+        return hr;
+    }
+    safe_release(err_blob);
+
+    hr = D3DCompile(kShaderSource, std::strlen(kShaderSource), "inline.hlsl", nullptr,
+                    nullptr, "PSMain", "ps_5_0", flags, 0, &ps_blob, &err_blob);
+    if (FAILED(hr)) {
+        set_error_text(err_blob ? static_cast<const char*>(err_blob->GetBufferPointer())
+                                : "像素着色器编译失败");
+        safe_release(err_blob);
+        safe_release(vs_blob);
+        return hr;
+    }
+    safe_release(err_blob);
+
+    hr = g.device->CreateVertexShader(vs_blob->GetBufferPointer(), vs_blob->GetBufferSize(),
+                                      nullptr, &g.vs);
+    if (SUCCEEDED(hr)) {
+        hr = g.device->CreatePixelShader(ps_blob->GetBufferPointer(),
+                                         ps_blob->GetBufferSize(), nullptr, &g.ps);
+    }
+
+    if (SUCCEEDED(hr)) {
+        D3D11_INPUT_ELEMENT_DESC elems[] = {
+            {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0,
+             D3D11_INPUT_PER_VERTEX_DATA, 0},
+            {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA,
+             0},
+            {"I_POSSCALE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0,
+             D3D11_INPUT_PER_INSTANCE_DATA, 1},
+            {"I_QUAT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16,
+             D3D11_INPUT_PER_INSTANCE_DATA, 1},
+            {"I_SCALEKIND", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32,
+             D3D11_INPUT_PER_INSTANCE_DATA, 1},
+            {"I_COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48,
+             D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        };
+        hr = g.device->CreateInputLayout(elems, 6, vs_blob->GetBufferPointer(),
+                                         vs_blob->GetBufferSize(), &g.layout);
+    }
+
+    safe_release(vs_blob);
+    safe_release(ps_blob);
+    if (FAILED(hr)) set_error("创建着色器/输入布局失败", hr);
+    return hr;
+}
+
+/** 单位立方体（-0.5..0.5），24 顶点带面法线，36 索引。 */
+HRESULT create_cube() {
+    struct V {
+        float p[3];
+        float n[3];
+    };
+    const V verts[24] = {
+        // +X
+        {{0.5f, -0.5f, -0.5f}, {1, 0, 0}}, {{0.5f, 0.5f, -0.5f}, {1, 0, 0}},
+        {{0.5f, 0.5f, 0.5f}, {1, 0, 0}},   {{0.5f, -0.5f, 0.5f}, {1, 0, 0}},
+        // -X
+        {{-0.5f, -0.5f, 0.5f}, {-1, 0, 0}}, {{-0.5f, 0.5f, 0.5f}, {-1, 0, 0}},
+        {{-0.5f, 0.5f, -0.5f}, {-1, 0, 0}}, {{-0.5f, -0.5f, -0.5f}, {-1, 0, 0}},
+        // +Y
+        {{-0.5f, 0.5f, -0.5f}, {0, 1, 0}}, {{-0.5f, 0.5f, 0.5f}, {0, 1, 0}},
+        {{0.5f, 0.5f, 0.5f}, {0, 1, 0}},   {{0.5f, 0.5f, -0.5f}, {0, 1, 0}},
+        // -Y
+        {{-0.5f, -0.5f, 0.5f}, {0, -1, 0}}, {{-0.5f, -0.5f, -0.5f}, {0, -1, 0}},
+        {{0.5f, -0.5f, -0.5f}, {0, -1, 0}}, {{0.5f, -0.5f, 0.5f}, {0, -1, 0}},
+        // +Z
+        {{-0.5f, -0.5f, 0.5f}, {0, 0, 1}}, {{0.5f, -0.5f, 0.5f}, {0, 0, 1}},
+        {{0.5f, 0.5f, 0.5f}, {0, 0, 1}},   {{-0.5f, 0.5f, 0.5f}, {0, 0, 1}},
+        // -Z
+        {{0.5f, -0.5f, -0.5f}, {0, 0, -1}}, {{-0.5f, -0.5f, -0.5f}, {0, 0, -1}},
+        {{-0.5f, 0.5f, -0.5f}, {0, 0, -1}}, {{0.5f, 0.5f, -0.5f}, {0, 0, -1}},
+    };
+
+    unsigned int idx[36];
+    for (int f = 0; f < 6; ++f) {
+        const unsigned int base = static_cast<unsigned int>(f * 4);
+        unsigned int* p = &idx[f * 6];
+        p[0] = base + 0;
+        p[1] = base + 1;
+        p[2] = base + 2;
+        p[3] = base + 0;
+        p[4] = base + 2;
+        p[5] = base + 3;
+    }
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.ByteWidth = sizeof(verts);
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA sd = {};
+    sd.pSysMem = verts;
+    HRESULT hr = g.device->CreateBuffer(&bd, &sd, &g.vb_cube);
     if (FAILED(hr)) return hr;
 
-    hr = g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
+    D3D11_BUFFER_DESC ibd = bd;
+    ibd.ByteWidth = sizeof(idx);
+    ibd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA isd = {};
+    isd.pSysMem = idx;
+    hr = g.device->CreateBuffer(&ibd, &isd, &g.ib_cube);
+    if (FAILED(hr)) {
+        set_error("创建立方体索引缓冲失败", hr);
+        return hr;
+    }
+    return S_OK;
+}
+
+HRESULT create_depth(int width, int height) {
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = static_cast<UINT>(width);
+    td.Height = static_cast<UINT>(height);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+
+    HRESULT hr = g.device->CreateTexture2D(&td, nullptr, &g.depth_tex);
+    if (FAILED(hr)) return hr;
+    return g.device->CreateDepthStencilView(g.depth_tex, nullptr, &g.dsv);
+}
+
+HRESULT create_rtv() {
+    ID3D11Texture2D* back = nullptr;
+    HRESULT hr = g.swap->GetBuffer(0, __uuidof(ID3D11Texture2D),
+                                   reinterpret_cast<void**>(&back));
+    if (FAILED(hr)) return hr;
+    hr = g.device->CreateRenderTargetView(back, nullptr, &g.rtv);
     back->Release();
     return hr;
+}
+
+/** 实例缓冲按容量扩容（2 的幂），避免每帧重建。 */
+HRESULT ensure_instance_buffer(UINT required) {
+    if (required <= g.instance_capacity && g.vb_instance) return S_OK;
+
+    UINT cap = 64;
+    while (cap < required) cap *= 2;
+
+    safe_release(g.vb_instance);
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.ByteWidth = cap * kInstanceBytes;
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+
+    HRESULT hr = g.device->CreateBuffer(&bd, nullptr, &g.vb_instance);
+    if (FAILED(hr)) return hr;
+    g.instance_capacity = cap;
+    return S_OK;
 }
 
 }  // namespace
@@ -79,23 +351,21 @@ int mr_init(void* hwnd, int width, int height) {
     g_error[0] = '\0';
 
     if (!hwnd || width <= 0 || height <= 0) {
-        std::snprintf(g_error, sizeof(g_error), "mr_init: 窗口句柄或尺寸无效");
+        set_error_text("mr_init: 窗口句柄或尺寸无效");
         return 1;
     }
 
     const UINT flags = D3D11_CREATE_DEVICE_BGRA_SUPPORT;
-
-    // 先硬件，失败退 WARP（软件光栅）。受限/无显卡环境靠这一步不白屏。
     D3D_FEATURE_LEVEL levels[] = {D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_1,
                                   D3D_FEATURE_LEVEL_10_0};
     D3D_FEATURE_LEVEL got = D3D_FEATURE_LEVEL_11_0;
 
     HRESULT hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, flags,
-                                   levels, 3, D3D11_SDK_VERSION, &g_device, &got, &g_ctx);
+                                   levels, 3, D3D11_SDK_VERSION, &g.device, &got, &g.ctx);
     if (FAILED(hr)) {
         hr = D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, flags, levels, 3,
-                               D3D11_SDK_VERSION, &g_device, &got, &g_ctx);
-        g_warp = true;
+                               D3D11_SDK_VERSION, &g.device, &got, &g.ctx);
+        g.warp = true;
         if (FAILED(hr)) {
             set_error("D3D11CreateDevice 失败（硬件与 WARP 均不可用）", hr);
             release_all();
@@ -104,7 +374,7 @@ int mr_init(void* hwnd, int width, int height) {
     }
 
     IDXGIDevice* dxgi_device = nullptr;
-    hr = g_device->QueryInterface(__uuidof(IDXGIDevice),
+    hr = g.device->QueryInterface(__uuidof(IDXGIDevice),
                                   reinterpret_cast<void**>(&dxgi_device));
     if (FAILED(hr)) {
         set_error("QueryInterface(IDXGIDevice) 失败", hr);
@@ -140,8 +410,8 @@ int mr_init(void* hwnd, int width, int height) {
     sd.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
     sd.AlphaMode = DXGI_ALPHA_MODE_IGNORE;
 
-    hr = factory->CreateSwapChainForHwnd(g_device, static_cast<HWND>(hwnd), &sd, nullptr,
-                                         nullptr, &g_swap);
+    hr = factory->CreateSwapChainForHwnd(g.device, static_cast<HWND>(hwnd), &sd, nullptr,
+                                         nullptr, &g.swap);
     factory->Release();
     if (FAILED(hr)) {
         set_error("CreateSwapChainForHwnd 失败", hr);
@@ -156,23 +426,54 @@ int mr_init(void* hwnd, int width, int height) {
         return 7;
     }
 
-    g_width = width;
-    g_height = height;
-    std::snprintf(g_backend, sizeof(g_backend), "D3D11 (%s)",
-                  g_warp ? "WARP" : "hardware");
+    hr = create_depth(width, height);
+    if (FAILED(hr)) {
+        set_error("创建深度缓冲失败", hr);
+        release_all();
+        return 8;
+    }
+
+    hr = compile_shaders();
+    if (FAILED(hr)) {
+        release_all();
+        return 9;
+    }
+
+    hr = create_cube();
+    if (FAILED(hr)) {
+        set_error("创建立方体几何失败", hr);
+        release_all();
+        return 10;
+    }
+
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = sizeof(FrameConstants);
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    hr = g.device->CreateBuffer(&cbd, nullptr, &g.cb_frame);
+    if (FAILED(hr)) {
+        set_error("创建常量缓冲失败", hr);
+        release_all();
+        return 11;
+    }
+
+    g.width = width;
+    g.height = height;
+    std::snprintf(g_backend, sizeof(g_backend), "D3D11 (%s)", g.warp ? "WARP" : "hardware");
     return 0;
 }
 
 int mr_resize(int width, int height) {
-    if (!g_swap || width <= 0 || height <= 0) {
-        std::snprintf(g_error, sizeof(g_error), "mr_resize: 渲染器未初始化或尺寸无效");
+    if (!g.swap || width <= 0 || height <= 0) {
+        set_error_text("mr_resize: 渲染器未初始化或尺寸无效");
         return 1;
     }
-    if (width == g_width && height == g_height) return 0;
+    if (width == g.width && height == g.height) return 0;
 
     release_targets();
 
-    HRESULT hr = g_swap->ResizeBuffers(0, static_cast<UINT>(width),
+    HRESULT hr = g.swap->ResizeBuffers(0, static_cast<UINT>(width),
                                        static_cast<UINT>(height), DXGI_FORMAT_UNKNOWN, 0);
     if (FAILED(hr)) {
         set_error("ResizeBuffers 失败", hr);
@@ -180,34 +481,94 @@ int mr_resize(int width, int height) {
     }
 
     hr = create_rtv();
+    if (SUCCEEDED(hr)) hr = create_depth(width, height);
     if (FAILED(hr)) {
-        set_error("重建 RTV 失败", hr);
+        set_error("重建渲染目标失败", hr);
         return 3;
     }
 
-    g_width = width;
-    g_height = height;
+    g.width = width;
+    g.height = height;
     return 0;
 }
 
 int mr_render_frame(const MrFrameDesc* desc) {
-    if (!g_swap || !g_ctx || !g_rtv) {
-        std::snprintf(g_error, sizeof(g_error), "mr_render_frame: 渲染器未初始化");
+    if (!g.swap || !g.ctx || !g.rtv || !g.dsv) {
+        set_error_text("mr_render_frame: 渲染器未初始化");
         return 1;
     }
 
-    // S0 还没有几何：只清屏。desc 里已经有实例数据的话也不画，
-    // 避免"看起来画了其实是错的"。
-    (void)desc;
+    // 常量缓冲：S1 用调用方给的 view/proj；没给就用单位矩阵（画不出东西但不崩）
+    D3D11_MAPPED_SUBRESOURCE mapped = {};
+    HRESULT hr = g.ctx->Map(g.cb_frame, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+    if (FAILED(hr)) {
+        set_error("Map 常量缓冲失败", hr);
+        return 2;
+    }
+    FrameConstants* cb = static_cast<FrameConstants*>(mapped.pData);
+    if (desc && desc->view && desc->proj) {
+        std::memcpy(cb->view, desc->view, sizeof(cb->view));
+        std::memcpy(cb->proj, desc->proj, sizeof(cb->proj));
+    } else {
+        for (int i = 0; i < 16; ++i) {
+            cb->view[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+            cb->proj[i] = (i % 5 == 0) ? 1.0f : 0.0f;
+        }
+    }
+    g.ctx->Unmap(g.cb_frame, 0);
+
+    g.ctx->OMSetRenderTargets(1, &g.rtv, g.dsv);
 
     const float clear[4] = {0.09f, 0.11f, 0.14f, 1.0f};
-    g_ctx->ClearRenderTargetView(g_rtv, clear);
-    g_ctx->OMSetRenderTargets(1, &g_rtv, nullptr);
+    g.ctx->ClearRenderTargetView(g.rtv, clear);
+    g.ctx->ClearDepthStencilView(g.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
-    HRESULT hr = g_swap->Present(1, 0);
+    const int count = (desc && desc->instances && desc->instance_count > 0)
+                          ? desc->instance_count
+                          : 0;
+
+    if (count > 0) {
+        hr = ensure_instance_buffer(static_cast<UINT>(count));
+        if (FAILED(hr)) {
+            set_error("扩容实例缓冲失败", hr);
+            return 3;
+        }
+
+        hr = g.ctx->Map(g.vb_instance, 0, D3D11_MAP_WRITE_DISCARD, 0, &mapped);
+        if (FAILED(hr)) {
+            set_error("Map 实例缓冲失败", hr);
+            return 4;
+        }
+        std::memcpy(mapped.pData, desc->instances,
+                    static_cast<size_t>(count) * kInstanceBytes);
+        g.ctx->Unmap(g.vb_instance, 0);
+
+        D3D11_VIEWPORT vp = {};
+        vp.Width = static_cast<float>(g.width);
+        vp.Height = static_cast<float>(g.height);
+        vp.MaxDepth = 1.0f;
+        g.ctx->RSSetViewports(1, &vp);
+
+        g.ctx->IASetInputLayout(g.layout);
+        g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+
+        ID3D11Buffer* vbs[2] = {g.vb_cube, g.vb_instance};
+        UINT strides[2] = {24, kInstanceBytes};
+        UINT offsets[2] = {0, 0};
+        g.ctx->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+        g.ctx->IASetIndexBuffer(g.ib_cube, DXGI_FORMAT_R32_UINT, 0);
+
+        g.ctx->VSSetShader(g.vs, nullptr, 0);
+        g.ctx->PSSetShader(g.ps, nullptr, 0);
+        g.ctx->VSSetConstantBuffers(0, 1, &g.cb_frame);
+
+        g.ctx->DrawIndexedInstanced(36, static_cast<UINT>(count), 0, 0, 0);
+    }
+
+    hr = g.swap->Present(1, 0);
     if (FAILED(hr)) {
         set_error("Present 失败", hr);
-        return 2;
+        return 5;
     }
     return 0;
 }
