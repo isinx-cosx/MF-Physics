@@ -164,6 +164,8 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     if divider.is_err() {
         crate::logging::warn("分隔线窗口创建失败（不影响 3D 视口）");
     }
+    // HWND 是 Copy，但 Result<HWND, Error> 不是；先取出句柄再反复使用。
+    let divider_h = divider.ok().unwrap_or_default();
     // SAFETY: 全部参数都是本进程内的合法值；STATIC 是系统预定义窗口类。
     let child: HWND = unsafe {
         CreateWindowExW(
@@ -188,6 +190,16 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     if code != 0 {
         // SAFETY: 渲染器保证返回有效 C 字符串。
         let msg = unsafe { cstr(mr_last_error()) };
+        // 必须销毁已创建的子窗口：否则会留下一个空白原生窗口
+        // 压在网页上，看起来像"渲染坏了"，实际是"没渲染但还在挡路"。
+        // SAFETY: child 是本进程内已创建的窗口。
+        unsafe {
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(child);
+            let _ = windows::Win32::UI::WindowsAndMessaging::DestroyWindow(
+                divider_h,
+            );
+        }
+        let _ = win.set_title("MF-Physics — 3D 未启动");
         return Err(format!("mr_init 失败（{code}）：{msg}"));
     }
     // SAFETY: 同上。
@@ -195,6 +207,8 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     crate::logging::info(&format!(
         "3D 视口已启动：{backend}，{pane_w}x{ch} @ x={x}"
     ));
+    // 标题里带出来：这是唯一不依赖日志文件的可见状态。
+    let _ = win.set_title(&format!("MF-Physics — 3D: {backend}"));
 
     let cam = MrCamera {
         target: [0.0, 6.0, 0.0],
@@ -212,10 +226,24 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
 
     let instances = test_instances();
     // 主线程建完窗口后尺寸还会变，帧循环里跟随。
+    // 先按当前客户区摆好（此时窗口可能还没到最终尺寸，稍后帧循环会再跟）。
+    {
+        let mut l = (0, 0);
+        // SAFETY: 三个句柄都已创建。
+        unsafe {
+            sync_layout(
+                hwnd,
+                child,
+                divider_h,
+                &mut l,
+            );
+        }
+    }
+
     // HWND 不是 Send，跨线程只能传裸地址，进线程再重建。
     let main_raw = hwnd.0 as usize;
     let child_raw = child.0 as usize;
-    let div_raw = divider.map(|h| h.0 as usize).unwrap_or(0);
+    let div_raw = divider_h.0 as usize;
 
     let mut last = (0, 0);
     // SAFETY: 三个句柄在本进程内已创建，线程存活期间不会销毁。
