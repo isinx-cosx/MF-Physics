@@ -102,6 +102,14 @@ if(MSVC)
 endif()
 add_test(NAME compute COMMAND test_compute)
 
+# 3D 引擎自检：core3d 目前是头文件实现，同样不链接 DLL
+add_executable(test_physics3d tests/test_physics3d.cpp)
+target_include_directories(test_physics3d PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+if(MSVC)
+    target_compile_options(test_physics3d PRIVATE /utf-8 /W4)
+endif()
+add_test(NAME physics3d COMMAND test_physics3d)
+
 # 通用调用探针（非回归）：不必启动宿主就能观察引擎真实返回
 add_executable(probe_call tests/probe_call.cpp)
 target_link_libraries(probe_call PRIVATE mf_physics mf_physics_core)
