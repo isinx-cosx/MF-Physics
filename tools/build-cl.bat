@@ -113,6 +113,17 @@ echo [ld] probe_call.exe
 link /nologo /OUT:"%BIN%\probe_call.exe" probe_call.obj "%LIBD%\mf_physics.lib"
 if errorlevel 1 goto fail_probeld
 
+REM ---- renderer probe (D3D11, S0) ------------------------------------------
+REM Renderer lives outside MF_Physics on purpose: the engine must stay free of
+REM GPU/window dependencies so it can be tested headless.
+echo [cc] render probe
+cl %CFLAGS% "%ROOT%\MF_Render\render_d3d11.cpp" "%SRC%\tests\probe_render.cpp" /Fo"%OBJ%\\"
+if errorlevel 1 goto fail_rendcc
+
+echo [ld] probe_render.exe
+link /nologo /OUT:"%BIN%\probe_render.exe" render_d3d11.obj probe_render.obj d3d11.lib dxgi.lib user32.lib gdi32.lib
+if errorlevel 1 goto fail_rendld
+
 popd
 echo.
 echo [ok] output: %BIN%
@@ -150,4 +161,12 @@ exit /b 1
 :fail_probeld
 popd
 echo [ERROR] probe link failed
+exit /b 1
+:fail_rendcc
+popd
+echo [ERROR] render probe compile failed
+exit /b 1
+:fail_rendld
+popd
+echo [ERROR] render probe link failed
 exit /b 1
