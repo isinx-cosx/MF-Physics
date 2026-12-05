@@ -917,3 +917,49 @@ struct Registrar {
 const Registrar g_mechanics_registrar;
 
 }  // namespace
+
+// ── 第三个 C ABI ───────────────────────────────────────────────────────────
+//
+// 为什么破例（引擎原本只有 function_exists + physics_call 两个导出）：
+//   · physics_call 的输出永远是 JSON 文本；
+//   · 渲染器要的是 16 float/实例的裸缓冲；
+//   · 宿主（Rust）没有 JSON 解析器，只做字符串透传。
+// 让渲染线程每帧解析 JSON，等于把一次 memcpy 换成一次解析 —— 方向反了。
+//
+// ⚠ 必须定义在匿名 namespace **之外**：内部链接会抑制 __declspec(dllexport)，
+//   函数会"存在但不导出"，GetProcAddress 拿到的永远是 0。
+//   我在这里踩过一次，靠 GetProcAddress 才确认。
+extern "C" __declspec(dllexport) int world3d_fill_instances(float* out, int capacity_floats) {
+    std::lock_guard<std::mutex> lock(world3d_mutex());
+    mf::r3::World3D& w = world3d_instance();
+    const int count = static_cast<int>(w.bodies.size());
+    if (!out || capacity_floats < count * 16) return count;
+
+    int o = 0;
+    for (int i = 0; i < count; ++i) {
+        const mf::r3::Body3D& b = w.bodies[static_cast<std::size_t>(i)];
+        const bool is_sphere = (b.shape == mf::r3::Shape3D::Sphere);
+        const double sx = is_sphere ? b.radius * 2.0 : b.half.x * 2.0;
+        const double sy = is_sphere ? b.radius * 2.0 : b.half.y * 2.0;
+        const double sz = is_sphere ? b.radius * 2.0 : b.half.z * 2.0;
+
+        out[o + 0] = static_cast<float>(b.position.x);
+        out[o + 1] = static_cast<float>(b.position.y);
+        out[o + 2] = static_cast<float>(b.position.z);
+        out[o + 3] = static_cast<float>(sx);
+        out[o + 4] = static_cast<float>(b.orientation.x);
+        out[o + 5] = static_cast<float>(b.orientation.y);
+        out[o + 6] = static_cast<float>(b.orientation.z);
+        out[o + 7] = static_cast<float>(b.orientation.w);
+        out[o + 8] = static_cast<float>(sy);
+        out[o + 9] = static_cast<float>(sz);
+        out[o + 10] = is_sphere ? 0.0f : 1.0f;
+        out[o + 11] = static_cast<float>(b.id);
+        out[o + 12] = b.is_static ? 0.55f : (0.35f + 0.05f * static_cast<float>(i % 6));
+        out[o + 13] = b.is_static ? 0.58f : 0.65f;
+        out[o + 14] = b.is_static ? 0.62f : 0.92f;
+        out[o + 15] = b.is_static ? 1.0f : 0.0f;
+        o += 16;
+    }
+    return count;
+}
