@@ -1277,3 +1277,15 @@ button:disabled {
 .app.is-page .rightbar2 {
   display: none;
 }
+
+.page-list {
+  margin: 0;
+  padding-left: 18px;
+  font-size: 13px;
+  line-height: 1.9;
+  color: #334155;
+}
+
+.page-list b {
+  color: #0f172a;
+}

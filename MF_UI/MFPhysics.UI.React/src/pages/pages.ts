@@ -9,11 +9,13 @@ import type { ComponentType } from "react";
 
 import EngineInfoPage from "./EngineInfoPage";
 import FunctionListPage from "./FunctionListPage";
+import Motion3DPage from "./Motion3DPage";
 
 /** 模式 id → 页面组件。没有登记的模式仍然走原来的工作页。 */
 export const PAGE_BY_MODE: Record<string, ComponentType> = {
   list_functions: FunctionListPage,
   physics_info: EngineInfoPage,
+  dim_space3d: Motion3DPage,
 };
 
 /** 工作页里"返回"时回到哪个模式。 */

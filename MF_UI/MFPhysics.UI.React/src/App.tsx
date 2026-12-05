@@ -672,7 +672,11 @@ export default function App() {
         {/* 功能页挂在工作区内部：覆盖的只有中间这一列，
             侧边栏与右侧面板照常可见可用。 */}
         {(() => {
-          const Page = PAGE_BY_MODE[selectedModeId];
+          // 维度本身也可以是一页：三维运动没有 2D 视口，
+          // 它的画面在宿主右侧的原生子窗口里。
+          const Page =
+            PAGE_BY_MODE[selectedModeId] ??
+            (dimensionId === "space3d" ? PAGE_BY_MODE["dim_space3d"] : undefined);
           if (!Page) return null;
           return (
             <div className="page-overlay">

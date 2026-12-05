@@ -64,7 +64,10 @@ export const DISCIPLINES: DisciplineSpec[] = [
   {
     id: "classical",
     label: "经典力学",
-    dimensions: [{ id: "planar", label: "平面运动", group: "经典力学" }],
+    dimensions: [
+    { id: "planar", label: "平面运动", group: "经典力学" },
+    { id: "space3d", label: "三维运动", group: "经典力学" },
+  ],
   },
 ];
 
