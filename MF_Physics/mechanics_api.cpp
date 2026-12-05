@@ -17,6 +17,8 @@
 
 #include "core/body.hpp"
 #include "core3d/world3d.hpp"
+
+#include <mutex>
 #include "core/integrator.hpp"
 #include "core/vec.hpp"
 #include "core/world.hpp"
@@ -201,6 +203,19 @@ Value world_header(const World& w) {
 mf::r3::World3D& world3d_instance() {
     static mf::r3::World3D w;
     return w;
+}
+
+/**
+ * 保护三维世界的互斥量。
+ *
+ * 为什么必须有：三维世界有两个访问者 ——
+ *   · 网页线程（host object 同步调用 world3d_step / add_*）
+ *   · 渲染线程（每帧调 world3d_fill_instances 取实例缓冲）
+ * 没有锁就会出现"渲染读到半步状态"或偶发崩溃，而且极难复现。
+ */
+std::mutex& world3d_mutex() {
+    static std::mutex m;
+    return m;
 }
 
 void register_all() {
@@ -776,7 +791,8 @@ void register_all() {
         "world3d_create",
         make_handler(
             [](const Value& args) -> Value {
-                mf::r3::World3D& w = world3d_instance();
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+            mf::r3::World3D& w = world3d_instance();
                 w.gravity = {0.0, get_double_opt(args, "gravity_y", -9.81), 0.0};
                 w.ground_enabled = get_bool_opt(args, "ground_enabled", true);
                 w.ground_y = get_double_opt(args, "ground_y", 0.0);
@@ -791,7 +807,8 @@ void register_all() {
         "world3d_add_sphere",
         make_handler(
             [](const Value& args) -> Value {
-                mf::r3::World3D& w = world3d_instance();
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+            mf::r3::World3D& w = world3d_instance();
                 const double radius = get_double_opt(args, "radius", 0.5);
                 const double mass = get_double_opt(args, "mass", 1.0);
                 if (!(radius > 0.0)) throw arg_error("radius 必须为正数");
@@ -813,7 +830,8 @@ void register_all() {
         "world3d_add_box",
         make_handler(
             [](const Value& args) -> Value {
-                mf::r3::World3D& w = world3d_instance();
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+            mf::r3::World3D& w = world3d_instance();
                 const mf::r3::Vec3 half{get_double_opt(args, "hx", 0.5),
                                         get_double_opt(args, "hy", 0.5),
                                         get_double_opt(args, "hz", 0.5)};
@@ -838,7 +856,8 @@ void register_all() {
         "world3d_step",
         make_handler(
             [](const Value& args) -> Value {
-                mf::r3::World3D& w = world3d_instance();
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+            mf::r3::World3D& w = world3d_instance();
                 const double dt = get_double(args, "dt");
                 if (!(dt > 0.0)) throw arg_error("dt 必须为正数（秒）");
                 const long long substeps =
@@ -856,7 +875,8 @@ void register_all() {
         "world3d_state",
         make_handler(
             [](const Value&) -> Value {
-                mf::r3::World3D& w = world3d_instance();
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+            mf::r3::World3D& w = world3d_instance();
                 Value arr = Value::make_array();
                 for (const mf::r3::Body3D& b : w.bodies) {
                     Value item = Value::make_object();
