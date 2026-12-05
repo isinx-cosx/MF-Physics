@@ -1,70 +1,227 @@
 /**
- * Motion3DPage.tsx — 三维运动的说明页。
+ * Motion3DPage.tsx — 三维运动：前端驱动真实的 3D 引擎。
  *
- * 为什么这里没有 3D 画面：三维视口是**宿主的原生 D3D11 子窗口**，
- * 画在 WebView 右侧（见 host 的 src/render3d.rs）。网页这一侧
- * 无法把原生画面贴进来 —— Windows 上 WebView2 与原生子窗口不能叠加。
+ * 画面在宿主右侧的原生子窗口（D3D11）。网页这一侧负责：
+ *   1. 下发场景（加球 / 加棱柱 / 重置）
+ *   2. 推进时间（world3d_step）
+ *   3. 回显状态（体数、有限性、每个体的位置与竖直速度）
  *
- * 所以本页的职责是：说清楚三维现在支持什么、视口在哪、还缺什么。
- * 写清楚"缺什么"比假装完整更重要 —— 用户会以为是自己没找到按钮。
+ * 为什么网页不画 3D：Windows 上 WebView2 与原生子窗口不能叠加，
+ * 网页没法把原生画面贴进来。渲染归宿主、控制归网页 —— 这条分工是硬的。
  */
 
+import { useCallback, useEffect, useRef, useState } from "react";
+
+import { engineCall, errorText } from "../lib/bridge";
 import PageShell from "./PageShell";
 
-const SUPPORTED = [
-  { item: "球体", detail: "解析球-球、球-盒、球-地面碰撞" },
-  { item: "棱柱（长方体）", detail: "OBB + SAT 面轴、顶点流形；盒-盒尚未接入" },
-  { item: "地面 / 天花板", detail: "无限平面，法线 ±Y" },
-];
+type Body3D = {
+  id: number;
+  x: number;
+  y: number;
+  z: number;
+  shape: string;
+  static: boolean;
+  vy: number;
+};
 
-const FORCES = [
-  { item: "重力", detail: "G = m·g，恒定朝 -Y" },
-  { item: "弹力", detail: "接触法向冲量折算的支持力 N ⊥ 接触面" },
-  { item: "摩擦力", detail: "库仑锥内夹断，|f| ≤ μ·N，沿接触面切向" },
-];
+type State3D = { bodies: Body3D[]; bodyCount: number; finite: boolean };
 
-const TODO = [
-  "WebView2 缩到左侧（现在原生视口压在网页右半边之上）",
-  "引擎 world3d_* action：目前视口画的是硬编码测试场景",
-  "鼠标输入路由：轨道旋转与射线拾取",
-  "盒-盒碰撞接入（SAT 已实现，叠放仍有压穿 bug）",
-];
+const EMPTY: State3D = { bodies: [], bodyCount: 0, finite: true };
+
+function num(o: Record<string, unknown>, k: string, d = 0): number {
+  return typeof o[k] === "number" ? (o[k] as number) : d;
+}
+
+function parseState(value: unknown): State3D {
+  if (!value || typeof value !== "object") return EMPTY;
+  const raw = value as Record<string, unknown>;
+  const list = Array.isArray(raw.bodies) ? raw.bodies : [];
+  const bodies: Body3D[] = [];
+  for (const item of list) {
+    if (!item || typeof item !== "object") continue;
+    const b = item as Record<string, unknown>;
+    bodies.push({
+      id: num(b, "id"),
+      x: num(b, "x"),
+      y: num(b, "y"),
+      z: num(b, "z"),
+      shape: typeof b.shape === "string" ? b.shape : "?",
+      static: b.static === true,
+      vy: num(b, "vy"),
+    });
+  }
+  return {
+    bodies,
+    bodyCount: num(raw, "bodyCount", bodies.length),
+    finite: raw.finite !== false,
+  };
+}
 
 export default function Motion3DPage() {
+  const [state, setState] = useState<State3D>(EMPTY);
+  const [running, setRunning] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const timer = useRef<number | null>(null);
+
+  const refresh = useCallback(() => {
+    const env = engineCall("world3d_state", {});
+    if (env.isError) {
+      setError(errorText(env));
+      return;
+    }
+    setError(null);
+    setState(parseState(env.value));
+  }, []);
+
+  const reset = useCallback(() => {
+    const env = engineCall("world3d_create", {
+      reset: true,
+      gravity_y: -9.81,
+      ground_enabled: true,
+      ground_y: 0,
+    });
+    if (env.isError) {
+      setError(errorText(env));
+      return;
+    }
+    // 一块静态台面 + 一个球：重置后立刻有内容可看
+    engineCall("world3d_add_box", {
+      x: 0,
+      y: 0.5,
+      z: 0,
+      hx: 2,
+      hy: 0.5,
+      hz: 2,
+      mass: 1,
+      static: true,
+    });
+    engineCall("world3d_add_sphere", { x: 0, y: 4, z: 0, radius: 0.45, mass: 1 });
+    refresh();
+  }, [refresh]);
+
+  const addSphere = useCallback(() => {
+    const n = state.bodyCount;
+    const env = engineCall("world3d_add_sphere", {
+      x: ((n * 37) % 11) * 0.3 - 1.5,
+      y: 3.5 + (n % 3) * 0.6,
+      z: ((n * 17) % 11) * 0.3 - 1.5,
+      radius: 0.45,
+      mass: 1,
+      restitution: 0.35,
+    });
+    if (env.isError) setError(errorText(env));
+    refresh();
+  }, [state.bodyCount, refresh]);
+
+  const addBox = useCallback(() => {
+    const n = state.bodyCount;
+    const env = engineCall("world3d_add_box", {
+      x: ((n * 23) % 7) * 0.5 - 1.5,
+      y: 3.0 + (n % 4) * 0.8,
+      z: ((n * 29) % 7) * 0.5 - 1.5,
+      hx: 0.4,
+      hy: 0.4,
+      hz: 0.4,
+      angle_y: (n % 5) * 0.3,
+      mass: 1,
+      restitution: 0.2,
+    });
+    if (env.isError) setError(errorText(env));
+    refresh();
+  }, [state.bodyCount, refresh]);
+
+  const stepOnce = useCallback(() => {
+    const env = engineCall("world3d_step", { dt: 0.008, substeps: 4 });
+    if (env.isError) {
+      setError(errorText(env));
+      return;
+    }
+    refresh();
+  }, [refresh]);
+
+  // 播放：固定节拍推进物理时间。用 setInterval 而不是 rAF ——
+  // 推进的是物理时间，与屏幕刷新率无关。
+  useEffect(() => {
+    if (!running) return;
+    timer.current = window.setInterval(stepOnce, 16);
+    return () => {
+      if (timer.current !== null) {
+        window.clearInterval(timer.current);
+        timer.current = null;
+      }
+    };
+  }, [running, stepOnce]);
+
+  useEffect(() => {
+    reset();
+  }, [reset]);
+
   return (
     <PageShell
       title="三维运动"
-      subtitle="三维视口是宿主的原生 D3D11 子窗口，位于窗口右侧。"
+      subtitle="场景与推进由这里控制，画面在宿主右侧的原生 D3D11 窗口里。"
+      toolbar={
+        <>
+          <button type="button" className="page-btn" onClick={reset}>
+            重置场景
+          </button>
+          <button type="button" className="page-btn" onClick={addSphere}>
+            加球
+          </button>
+          <button type="button" className="page-btn" onClick={addBox}>
+            加棱柱
+          </button>
+          <button
+            type="button"
+            className="page-btn"
+            onClick={() => setRunning((v) => !v)}
+          >
+            {running ? "暂停" : "播放"}
+          </button>
+          <button type="button" className="page-btn" onClick={stepOnce}>
+            单步
+          </button>
+          <span className="page-count">
+            {state.bodyCount} 个物体 · {state.finite ? "数值有限" : "出现非有限数"}
+          </span>
+        </>
+      }
     >
-      <div className="page-split">
-        <div className="page-body" style={{ padding: "16px 18px" }}>
-          <h3 style={{ margin: "0 0 10px", fontSize: 14 }}>支持的形状</h3>
-          <ul className="page-list">
-            {SUPPORTED.map((s) => (
-              <li key={s.item}>
-                <b>{s.item}</b> —— {s.detail}
-              </li>
-            ))}
-          </ul>
+      {error && <div className="page-error">引擎错误：{error}</div>}
 
-          <h3 style={{ margin: "18px 0 10px", fontSize: 14 }}>受力分析</h3>
-          <ul className="page-list">
-            {FORCES.map((f) => (
-              <li key={f.item}>
-                <b>{f.item}</b> —— {f.detail}
-              </li>
+      <div className="page-body">
+        <table className="page-table">
+          <thead>
+            <tr>
+              <th style={{ width: 60 }}>id</th>
+              <th style={{ width: 90 }}>形状</th>
+              <th>位置 (x, y, z)</th>
+              <th style={{ width: 120 }}>竖直速度</th>
+              <th style={{ width: 80 }}>静态</th>
+            </tr>
+          </thead>
+          <tbody>
+            {state.bodies.map((b) => (
+              <tr key={b.id}>
+                <td className="num">{b.id}</td>
+                <td>{b.shape === "sphere" ? "球" : "棱柱"}</td>
+                <td className="mono">
+                  {b.x.toFixed(2)}, {b.y.toFixed(2)}, {b.z.toFixed(2)}
+                </td>
+                <td className="num">{b.vy.toFixed(3)}</td>
+                <td>{b.static ? "是" : ""}</td>
+              </tr>
             ))}
-          </ul>
-        </div>
-
-        <div className="page-body" style={{ padding: "16px 18px" }}>
-          <h3 style={{ margin: "0 0 10px", fontSize: 14 }}>还未完成</h3>
-          <ul className="page-list">
-            {TODO.map((t) => (
-              <li key={t}>{t}</li>
-            ))}
-          </ul>
-        </div>
+            {state.bodies.length === 0 && (
+              <tr>
+                <td colSpan={5} className="page-empty">
+                  场景为空，点「重置场景」开始。
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
       </div>
     </PageShell>
   );
