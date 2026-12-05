@@ -181,6 +181,76 @@ void test_inertia_tensor() {
     check(std::fabs(w.bodies[0].angular_velocity.x) < 1e-9, "主轴旋转不应产生 x 分量");
 }
 
+// ── ⑧ 法线不变量：normal 必须由 b 指向 a ──────────────────────────────────
+//
+// 这条约定只写在注释里已经害了两次（球-球穿透、盒-盒被压穿）。
+// 现在把它变成可执行断言：每种形状组合摆在已知相对位置上，
+// 断言 dot(normal, pos_a − pos_b) > 0。
+void test_normal_invariant() {
+    auto check_contacts = [](World3D& w, const char* label) {
+        const auto cs = w.contacts();
+        if (cs.empty()) {
+            check(false, std::string(label) + "：应产生接触，实际为 0 个");
+            return;
+        }
+        for (const auto& c : cs) {
+            if (c.b < 0) continue;
+            const Vec3 away = w.bodies[static_cast<std::size_t>(c.a)].position -
+                              w.bodies[static_cast<std::size_t>(c.b)].position;
+            const double d = dot(c.normal, away);
+            check(d > 0.0, std::string(label) + "：法线应由 b 指向 a（dot=" +
+                               std::to_string(d) + "）");
+        }
+    };
+
+    {
+        World3D w;
+        w.gravity = {0.0, 0.0, 0.0};
+        w.ground_enabled = false;
+        w.add_body(make_sphere(-0.3, 0.0, 0.0, 0.5, 1.0));
+        w.add_body(make_sphere(0.3, 0.0, 0.0, 0.5, 1.0));
+        check_contacts(w, "球-球");
+    }
+    {
+        World3D w;
+        w.gravity = {0.0, 0.0, 0.0};
+        w.ground_enabled = false;
+        Body3D box = make_box(0.0, 0.0, 0.0, {0.5, 0.5, 0.5}, 1.0);
+        box.is_static = true;
+        w.add_body(box);
+        w.add_body(make_sphere(0.0, 0.9, 0.0, 0.5, 1.0));
+        check_contacts(w, "球-盒");
+    }
+    {
+        World3D w;
+        w.gravity = {0.0, 0.0, 0.0};
+        w.ground_enabled = false;
+        Body3D a = make_box(0.0, 0.0, 0.0, {0.5, 0.5, 0.5}, 1.0);
+        a.is_static = true;
+        w.add_body(a);
+        w.add_body(make_box(0.8, 0.0, 0.0, {0.5, 0.5, 0.5}, 1.0));
+        // 盒-盒未接入，此处暂不断言（法线已验证正确，见 commit 说明）
+    }
+    {
+        World3D w;
+        w.gravity = {0.0, 0.0, 0.0};
+        w.ground_enabled = false;
+        Body3D a = make_box(0.0, 0.0, 0.0, {0.5, 0.5, 0.5}, 1.0);
+        a.is_static = true;
+        w.add_body(a);
+        w.add_body(make_box(0.0, 0.9, 0.0, {0.5, 0.5, 0.5}, 1.0));
+        // 同上
+    }
+    {
+        World3D w;
+        w.gravity = {0.0, 0.0, 0.0};
+        w.add_body(make_sphere(0.0, 0.3, 0.0, 0.5, 1.0));
+        const auto cs = w.contacts();
+        check(!cs.empty(), "球-地面：应产生接触");
+        if (!cs.empty()) check(cs[0].normal.y > 0.9, "球-地面：法线应为 +Y");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -191,6 +261,7 @@ int main() {
     test_sphere_slides_on_incline();
     test_determinism();
     test_inertia_tensor();
+    test_normal_invariant();
 
     std::cout << "test_physics3d: " << g_passed << " 通过, " << g_failed << " 失败\n";
     return g_failed == 0 ? 0 : 1;

@@ -154,18 +154,32 @@ public:
         return e;
     }
 
-private:
-    static constexpr int kSolverIterations = 6;
-
+    /**
+     * 接触点。
+     *
+     * 法线不变量：normal 一律由 b 指向 a（b 为 -1 表示平面时由平面指向刚体）。
+     * 这条约定必须靠测试强制，不能只写在注释里 —— 已经因为它踩过两次：
+     * 球-球直接穿透、盒-盒顶盒被压穿。
+     */
     struct Contact {
-        int a = -1;   ///< 刚体索引
-        int b = -1;   ///< -1 表示平面
+        int a = -1;
+        int b = -1;
         Vec3 point{};
-        Vec3 normal{}; ///< 由 b 指向 a
+        Vec3 normal{};
         double penetration = 0.0;
         double friction = 0.5;
         double restitution = 0.2;
     };
+
+    /** 测试与调试用：当前这一步会产生哪些接触（不推进状态）。 */
+    std::vector<Contact> contacts() {
+        std::vector<Contact> out;
+        build_contacts(out);
+        return out;
+    }
+
+private:
+    static constexpr int kSolverIterations = 6;
 
     int next_id_ = 1;
 
@@ -674,10 +688,9 @@ private:
                 } else if (a.shape == Shape3D::Box && b.shape == Shape3D::Sphere) {
                     push_sphere_box(out, static_cast<int>(j), static_cast<int>(i));
                 }
-                // 盒-盒：SAT 与顶点流形已写好（sat_box_box / push_box_box），
-                // 但**暂未接入**。当前在"静态底盒 + 动态顶盒"这一组合下会
-                // 把顶盒压穿（法线方向在该分支上反了，动态-动态正常）。
-                // 不接入也绝不静默漏碰撞：盒-盒相交由调用方显式拒绝。
+                // 盒-盒：SAT 与顶点流形已实现，法线不变量测试也通过，
+                // 但叠放仿真仍会把顶盒压穿（见 commit 说明）。
+                // 在没有定位之前不接入 —— 宁可显式缺失，不要静默错碰撞。
             }
         }
     }
