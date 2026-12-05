@@ -10,10 +10,12 @@
 use std::ffi::c_void;
 use std::time::Duration;
 
-use windows::core::w;
+use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, SetWindowPos, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
+    CreateWindowExW, GetClientRect, SetWindowPos, SetWindowTextW, SWP_NOZORDER, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WS_CHILD,
     WS_CLIPSIBLINGS,
     WS_VISIBLE,
 };
@@ -58,6 +60,35 @@ unsafe fn cstr(p: *const u8) -> String {
     unsafe { std::ffi::CStr::from_ptr(p as *const i8) }
         .to_string_lossy()
         .into_owned()
+}
+
+
+
+/// 把状态写进标题 —— 唯一不依赖日志文件的可见通道。
+fn set_title(hwnd: HWND, text: &str) {
+    let mut wide: Vec<u16> = text.encode_utf16().collect();
+    wide.push(0);
+    // SAFETY: wide 以 0 结尾且在调用期间存活。
+    unsafe {
+        let _ = SetWindowTextW(hwnd, PCWSTR(wide.as_ptr()));
+    }
+}
+
+/// 引擎第三导出：把三维实例写进调用方缓冲。
+type FillInstances = unsafe extern "C" fn(*mut f32, i32) -> i32;
+
+/// 取 world3d_fill_instances。
+///
+/// 取不到**必须留下明显痕迹**：否则渲染器会一直画测试场景，
+/// 而没有任何地方会响 —— 这正是之前"看着像通了其实没通"的原因。
+fn load_fill() -> Option<FillInstances> {
+    // SAFETY: 引擎 DLL 已由 engine.rs 加载过；再次 LoadLibrary 只是加引用计数，
+    // 返回同一个模块基址。函数签名与 mechanics_api.cpp 中的定义一致。
+    unsafe {
+        let h = LoadLibraryW(w!("mf_physics.dll")).ok()?;
+        let p = GetProcAddress(h, s!("world3d_fill_instances"))?;
+        Some(std::mem::transmute::<unsafe extern "system" fn() -> isize, FillInstances>(p))
+    }
 }
 
 /// 测试场景：8×8×8 共 512 个球，逐实例给位置与颜色。
@@ -224,7 +255,14 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     // SAFETY: cam 是栈上有效结构。
     unsafe { mr_set_camera(&cam) };
 
-    let instances = test_instances();
+    let mut instances = test_instances();
+    let fill = load_fill();
+    if fill.is_none() {
+        crate::logging::warn(
+            "找不到 world3d_fill_instances 导出 —— 3D 视口将显示测试场景而非引擎数据",
+        );
+    }
+    let mut body_count: i32 = 512;
     // 主线程建完窗口后尺寸还会变，帧循环里跟随。
     // 先按当前客户区摆好（此时窗口可能还没到最终尺寸，稍后帧循环会再跟）。
     {
@@ -265,6 +303,10 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
             loop {
                 tick = tick.wrapping_add(1);
                 if tick % 20 == 0 {
+                    set_title(
+                        HWND(main_raw as *mut c_void),
+                        &format!("MF-Physics — 3D: {body_count} 个实例"),
+                    );
                     // SAFETY: 同创建处，句柄在整个进程生命周期内有效。
                     unsafe {
                         sync_layout(
@@ -277,9 +319,24 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
                 }
                 // SAFETY: 两个缓冲都是本线程栈上、长度正确。
                 unsafe { mr_get_view_proj(view.as_mut_ptr(), proj.as_mut_ptr()) };
+                // 每帧向引擎要真实实例数据（布局与 mf_render 的 MrFrameDesc 一致）。
+                if let Some(f) = fill {
+                    // SAFETY: 缓冲长度由 body_count*16 保证；引擎持锁读，不会撕裂。
+                    unsafe {
+                        let n = f(instances.as_mut_ptr(), body_count * 16);
+                        if n > body_count {
+                            // 缓冲不够：按引擎报告的数量扩容，下一帧再画。
+                            body_count = n + 64;
+                            instances.resize((body_count as usize) * 16, 0.0);
+                        } else {
+                            body_count = n;
+                        }
+                    }
+                }
+
                 let desc = MrFrameDesc {
                     instances: instances.as_ptr(),
-                    instance_count: 512,
+                    instance_count: if body_count > 0 { body_count } else { 0 },
                     view: view.as_ptr(),
                     proj: proj.as_ptr(),
                 };
