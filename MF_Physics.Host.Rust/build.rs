@@ -86,6 +86,20 @@ fn sync_runtime_assets() {
             dll.display()
         );
     }
+    /* ── 渲染器：导入库给链接器，DLL 给运行时 ───────────────────────────── */
+    let render_lib = root.join("MF_Physics/build/lib");
+    println!("cargo:rustc-link-search=native={}", render_lib.display());
+    println!("cargo:rerun-if-changed={}", render_lib.display());
+
+    let render_dll = engine_src.join("mf_render.dll");
+    if render_dll.is_file() {
+        if let Err(e) = copy_if_newer(&render_dll, &profile.join("mf_render.dll")) {
+            println!("cargo:warning=拷贝 mf_render.dll 失败：{e}");
+        }
+    } else {
+        println!("cargo:warning=找不到渲染器 {} —— 3D 视口不会启动，其余功能照常", render_dll.display());
+    }
+
     println!("cargo:rerun-if-env-changed=MF_ENGINE_BIN");
     println!("cargo:rerun-if-changed={}", engine_src.display());
 

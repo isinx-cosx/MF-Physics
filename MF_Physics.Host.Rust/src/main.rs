@@ -19,6 +19,7 @@ mod engine;
 mod handlers;
 mod hostobject;
 mod logging;
+mod render3d;
 
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     COREWEBVIEW2_COLOR, COREWEBVIEW2_HOST_RESOURCE_ACCESS_KIND_ALLOW, ICoreWebView2_3,
@@ -144,6 +145,12 @@ fn main() {
                     }
                 })
                 .build()?;
+
+            /* 原生 3D 视口（路线 B）。失败只记日志：
+             * 3D 是附加能力，不该连带整个宿主打不开。 */
+            if let Err(e) = render3d::start(&win) {
+                logging::warn(&format!("3D 视口未启动：{e}"));
+            }
 
             /* 兜底：万一页面永远加载不完（wwwroot 缺文件、虚拟主机映射失败…），
              * 窗口不能一直藏着 —— 那样用户会以为程序根本没启动。6 秒后强行显示。 */
