@@ -11,8 +11,6 @@ import { useCallback, useEffect, useState } from "react";
 import { engineCall, errorText } from "../lib/bridge";
 import PageShell from "./PageShell";
 
-type Props = { onClose: () => void };
-
 type Row = { key: string; value: string };
 
 /** 把任意返回摊平成"键 / 值"两列，嵌套对象压成 JSON 文本。 */
@@ -35,7 +33,7 @@ function flatten(value: unknown, prefix = ""): Row[] {
   return out;
 }
 
-export default function EngineInfoPage({ onClose }: Props) {
+export default function EngineInfoPage() {
   const [rows, setRows] = useState<Row[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [actionCount, setActionCount] = useState<number | null>(null);
@@ -65,7 +63,6 @@ export default function EngineInfoPage({ onClose }: Props) {
     <PageShell
       title="引擎信息"
       subtitle="版本、单位约定、坐标系与确定性声明 —— 这些是契约，不是当下状态。"
-      onClose={onClose}
       toolbar={
         <>
           {actionCount !== null && <span className="page-count">已注册 {actionCount} 个 action</span>}

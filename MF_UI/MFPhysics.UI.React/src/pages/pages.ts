@@ -10,10 +10,8 @@ import type { ComponentType } from "react";
 import EngineInfoPage from "./EngineInfoPage";
 import FunctionListPage from "./FunctionListPage";
 
-export type PageProps = { onClose: () => void };
-
 /** 模式 id → 页面组件。没有登记的模式仍然走原来的工作页。 */
-export const PAGE_BY_MODE: Record<string, ComponentType<PageProps>> = {
+export const PAGE_BY_MODE: Record<string, ComponentType> = {
   list_functions: FunctionListPage,
   physics_info: EngineInfoPage,
 };

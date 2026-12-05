@@ -676,7 +676,7 @@ export default function App() {
           if (!Page) return null;
           return (
             <div className="page-overlay">
-              <Page onClose={() => setSelectedModeId(DEFAULT_WORK_MODE)} />
+              <Page />
             </div>
           );
         })()}

@@ -19,8 +19,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { engineCall, errorText } from "../lib/bridge";
 import PageShell from "./PageShell";
 
-type Props = { onClose: () => void };
-
 /** 从 list_functions 的返回里取出函数名；形状不符时返回空表而不是崩。 */
 function parseFunctions(value: unknown): string[] {
   if (!value || typeof value !== "object") return [];
@@ -45,7 +43,7 @@ const GROUP_LABELS: Record<string, string> = {
   scn: "场景",
 };
 
-export default function FunctionListPage({ onClose }: Props) {
+export default function FunctionListPage() {
   const [names, setNames] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [query, setQuery] = useState("");
@@ -89,7 +87,6 @@ export default function FunctionListPage({ onClose }: Props) {
     <PageShell
       title="函数清单"
       subtitle="引擎已注册的全部 action。本页只供查阅，不提供调用入口。"
-      onClose={onClose}
       toolbar={
         <>
           <input
