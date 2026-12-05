@@ -1289,3 +1289,16 @@ button:disabled {
 .page-list b {
   color: #0f172a;
 }
+
+/* 原生三维视口的占位：与平面运动的渲染区同尺寸。
+   尺寸与 host 的 render3d.rs 里 VP_W/VP_H 必须一致，否则画面会与留白错位。 */
+.viewport3d-slot {
+  width: 844px;
+  height: 491px;
+  margin: 0 auto;
+}
+
+.page-btn-wip {
+  opacity: 0.45;
+  cursor: not-allowed;
+}

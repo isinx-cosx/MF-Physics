@@ -145,12 +145,17 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
 
     // 三维视口放在**工作区**（和二维画布同一个位置），不贴右边。
     // 左侧让出侧边栏 196 px，顶部让出页头 + 工具条，底部让出页脚。
-    const SIDEBAR: i32 = 196;
-    const TOP: i32 = 150;
-    const BOTTOM: i32 = 44;
-    let x = SIDEBAR;
-    let pane_w = (cw - SIDEBAR - 12).max(1);
-    let pane_h = (ch - TOP - BOTTOM).max(1);
+    // 与"平面运动"的渲染区**完全同尺寸**：实测二维画布矩形
+    // (207, 248, 844, 491)，来自 CDP 读 getBoundingClientRect。
+    // 硬编码是因为宿主还没接"前端上报布局"的通道；
+    // 接上之后这里应改成由前端测量后下发，否则窗口缩放就会错位。
+    const VP_X: i32 = 219;
+    const VP_Y: i32 = 185;
+    const VP_W: i32 = 844;
+    const VP_H: i32 = 491;
+    let x = VP_X;
+    let pane_w = VP_W.min((cw - VP_X - 8).max(1));
+    let pane_h = VP_H.min((ch - VP_Y - 8).max(1));
 
     // SAFETY: 三个句柄都是本进程内已创建的窗口。
     unsafe {
@@ -160,7 +165,7 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
             child,
             Some(HWND_TOP),
             x,
-            TOP,
+            VP_Y,
             pane_w,
             pane_h,
             SWP_NOACTIVATE,
@@ -193,12 +198,17 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     // 相机取景与拾取都会明显失真。
     // 三维视口放在**工作区**（和二维画布同一个位置），不贴右边。
     // 左侧让出侧边栏 196 px，顶部让出页头 + 工具条，底部让出页脚。
-    const SIDEBAR: i32 = 196;
-    const TOP: i32 = 150;
-    const BOTTOM: i32 = 44;
-    let x = SIDEBAR;
-    let pane_w = (cw - SIDEBAR - 12).max(1);
-    let pane_h = (ch - TOP - BOTTOM).max(1);
+    // 与"平面运动"的渲染区**完全同尺寸**：实测二维画布矩形
+    // (207, 248, 844, 491)，来自 CDP 读 getBoundingClientRect。
+    // 硬编码是因为宿主还没接"前端上报布局"的通道；
+    // 接上之后这里应改成由前端测量后下发，否则窗口缩放就会错位。
+    const VP_X: i32 = 219;
+    const VP_Y: i32 = 185;
+    const VP_W: i32 = 844;
+    const VP_H: i32 = 491;
+    let x = VP_X;
+    let pane_w = VP_W.min((cw - VP_X - 8).max(1));
+    let pane_h = VP_H.min((ch - VP_Y - 8).max(1));
 
     // 分隔线：2 px 蚀刻竖线，正好落在显示区与浮窗区之间。
     // 仍用 STATIC 预定义类（SS_ETCHEDVERT），不引入自注册窗口类。

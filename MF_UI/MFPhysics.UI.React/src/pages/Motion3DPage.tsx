@@ -182,6 +182,16 @@ export default function Motion3DPage() {
           <button type="button" className="page-btn" onClick={stepOnce}>
             单步
           </button>
+          {/* 放大：目前是预留，点了没有用。
+              接上后应把原生视口撑满工作区，并把 mr_orbit 的输入一起接管。 */}
+          <button
+            type="button"
+            className="page-btn page-btn-wip"
+            disabled
+            title="放大（暂未实现）"
+          >
+            放大
+          </button>
           <span className="page-count">
             {state.bodyCount} 个物体 · {state.finite ? "数值有限" : "出现非有限数"}
           </span>
@@ -189,6 +199,11 @@ export default function Motion3DPage() {
       }
     >
       {error && <div className="page-error">引擎错误：{error}</div>}
+
+      {/* 原生视口就盖在这块空位上：尺寸与平面运动的渲染区一致
+          （207,248,844,491，来自 CDP 实测）。这里留空是为了让页面
+          内容不要钻到视口底下。 */}
+      <div className="viewport3d-slot" />
 
       <div className="page-body">
         <table className="page-table">
