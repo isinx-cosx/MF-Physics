@@ -21,6 +21,9 @@
 #include <dxgi1_2.h>
 #include <windows.h>
 
+#include <DirectXMath.h>
+
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -73,6 +76,48 @@ GpuState g;
 
 char g_error[512] = {0};
 char g_backend[128] = "uninitialized";
+
+// ── 相机状态 ────────────────────────────────────────────────────────────────
+// 刻意用裸 float 而不是 XMVECTOR：XMVECTOR 有 16 字节对齐要求，
+// 放进全局结构体容易在别处踩到对齐问题。这里每次现算，代价可忽略。
+struct CameraState {
+    float target[3] = {0.0f, 3.0f, 0.0f};
+    float distance = 25.0f;
+    float yaw = 0.6f;
+    float pitch = 0.45f;
+    float fov_y = 0.9076f;  // ≈ 52°
+    float near_z = 0.1f;
+    float far_z = 500.0f;
+    int ortho = 0;
+    float ortho_height = 20.0f;
+};
+
+CameraState g_cam;
+
+DirectX::XMMATRIX camera_view() {
+    using namespace DirectX;
+    const XMVECTOR target = XMVectorSet(g_cam.target[0], g_cam.target[1], g_cam.target[2], 1.0f);
+    const float cp = std::cos(g_cam.pitch);
+    const float sp = std::sin(g_cam.pitch);
+    const XMVECTOR eye =
+        XMVectorSet(g_cam.target[0] + g_cam.distance * cp * std::sin(g_cam.yaw),
+                    g_cam.target[1] + g_cam.distance * sp,
+                    g_cam.target[2] + g_cam.distance * cp * std::cos(g_cam.yaw), 1.0f);
+    return XMMatrixLookAtLH(eye, target, XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+}
+
+DirectX::XMMATRIX camera_proj() {
+    using namespace DirectX;
+    const float aspect =
+        (g.height > 0) ? (static_cast<float>(g.width) / static_cast<float>(g.height)) : 1.0f;
+    if (g_cam.ortho) {
+        const float h = g_cam.ortho_height > 0.01f ? g_cam.ortho_height : 20.0f;
+        const float w = h * aspect;
+        return XMMatrixOrthographicLH(w, h, g_cam.near_z, g_cam.far_z);
+    }
+    const float fov = (g_cam.fov_y > 0.01f) ? g_cam.fov_y : 0.9076f;
+    return XMMatrixPerspectiveFovLH(fov, aspect, g_cam.near_z, g_cam.far_z);
+}
 
 void set_error(const char* what, HRESULT hr) {
     std::snprintf(g_error, sizeof(g_error), "%s (HRESULT 0x%08lX)", what,
@@ -578,5 +623,109 @@ void mr_shutdown(void) { release_all(); }
 const char* mr_last_error(void) { return g_error; }
 
 const char* mr_backend_name(void) { return g_backend; }
+
+// ── 相机 ────────────────────────────────────────────────────────────────────
+
+int mr_set_camera(const MrCamera* cam) {
+    if (!cam) {
+        g_cam = CameraState{};
+        return 0;
+    }
+    g_cam.target[0] = cam->target[0];
+    g_cam.target[1] = cam->target[1];
+    g_cam.target[2] = cam->target[2];
+    g_cam.distance = cam->distance > 0.01f ? cam->distance : 25.0f;
+    g_cam.yaw = cam->yaw;
+    // 俯仰夹在 ±1.55 rad：到 ±π/2 时 up 向量与视线共线，LookAt 会退化
+    g_cam.pitch = cam->pitch > 1.55f ? 1.55f : (cam->pitch < -1.55f ? -1.55f : cam->pitch);
+    g_cam.fov_y = cam->fov_y > 0.01f ? cam->fov_y : g_cam.fov_y;
+    g_cam.near_z = cam->near_z > 0.0f ? cam->near_z : g_cam.near_z;
+    g_cam.far_z = cam->far_z > g_cam.near_z ? cam->far_z : g_cam.far_z;
+    g_cam.ortho = cam->ortho;
+    g_cam.ortho_height = cam->ortho_height > 0.01f ? cam->ortho_height : g_cam.ortho_height;
+    return 0;
+}
+
+int mr_get_camera(MrCamera* out) {
+    if (!out) {
+        set_error_text("mr_get_camera: out 为空");
+        return 1;
+    }
+    out->target[0] = g_cam.target[0];
+    out->target[1] = g_cam.target[1];
+    out->target[2] = g_cam.target[2];
+    out->distance = g_cam.distance;
+    out->yaw = g_cam.yaw;
+    out->pitch = g_cam.pitch;
+    out->fov_y = g_cam.fov_y;
+    out->near_z = g_cam.near_z;
+    out->far_z = g_cam.far_z;
+    out->ortho = g_cam.ortho;
+    out->ortho_height = g_cam.ortho_height;
+    return 0;
+}
+
+int mr_orbit(float dyaw, float dpitch, float ddist) {
+    g_cam.yaw += dyaw;
+    // yaw 规范到 (-π, π]：无限增长会让 long-run 的三角函数精度变差
+    if (g_cam.yaw > 3.14159265f || g_cam.yaw < -3.14159265f) {
+        g_cam.yaw = std::fmod(g_cam.yaw + 3.14159265f, 6.28318531f);
+        if (g_cam.yaw < 0.0f) g_cam.yaw += 6.28318531f;
+        g_cam.yaw -= 3.14159265f;
+    }
+    g_cam.pitch += dpitch;
+    if (g_cam.pitch > 1.55f) g_cam.pitch = 1.55f;
+    if (g_cam.pitch < -1.55f) g_cam.pitch = -1.55f;
+    g_cam.distance += ddist;
+    if (g_cam.distance < 0.5f) g_cam.distance = 0.5f;
+    if (g_cam.distance > 5000.0f) g_cam.distance = 5000.0f;
+    return 0;
+}
+
+int mr_get_view_proj(float* view16, float* proj16) {
+    if (!view16 || !proj16) {
+        set_error_text("mr_get_view_proj: 输出缓冲为空");
+        return 1;
+    }
+    DirectX::XMFLOAT4X4 v;
+    DirectX::XMFLOAT4X4 p;
+    DirectX::XMStoreFloat4x4(&v, camera_view());
+    DirectX::XMStoreFloat4x4(&p, camera_proj());
+    std::memcpy(view16, &v.m[0][0], 16 * sizeof(float));
+    std::memcpy(proj16, &p.m[0][0], 16 * sizeof(float));
+    return 0;
+}
+
+int mr_screen_ray(float ndc_x, float ndc_y, float* origin3, float* dir3) {
+    using namespace DirectX;
+    if (!origin3 || !dir3) {
+        set_error_text("mr_screen_ray: 输出缓冲为空");
+        return 1;
+    }
+
+    // 行向量约定：clip = world * view * proj，所以反变换用 (view*proj)⁻¹
+    const XMMATRIX vp = XMMatrixMultiply(camera_view(), camera_proj());
+    XMVECTOR det;
+    const XMMATRIX inv = XMMatrixInverse(&det, vp);
+    if (std::fabs(XMVectorGetX(det)) < 1e-12f) {
+        set_error_text("mr_screen_ray: 视图投影矩阵不可逆");
+        return 2;
+    }
+
+    XMVECTOR near_p = XMVector4Transform(XMVectorSet(ndc_x, ndc_y, 0.0f, 1.0f), inv);
+    XMVECTOR far_p = XMVector4Transform(XMVectorSet(ndc_x, ndc_y, 1.0f, 1.0f), inv);
+    near_p = XMVectorScale(near_p, 1.0f / XMVectorGetW(near_p));
+    far_p = XMVectorScale(far_p, 1.0f / XMVectorGetW(far_p));
+
+    const XMVECTOR dir = XMVector3Normalize(far_p - near_p);
+
+    origin3[0] = XMVectorGetX(near_p);
+    origin3[1] = XMVectorGetY(near_p);
+    origin3[2] = XMVectorGetZ(near_p);
+    dir3[0] = XMVectorGetX(dir);
+    dir3[1] = XMVectorGetY(dir);
+    dir3[2] = XMVectorGetZ(dir);
+    return 0;
+}
 
 }  // extern "C"
