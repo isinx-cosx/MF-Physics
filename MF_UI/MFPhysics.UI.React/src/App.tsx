@@ -86,8 +86,8 @@ function csvRow(step: number, time: number, b: BodySnapshot): string {
 export default function App() {
   const [status, setStatus] = useState<EngineStatus>(() => probeEngine());
   const [selectedModeId, setSelectedModeId] = useState<string>("scn_free_fall");
-  /** 当前学科下的子功能（维度）。目前只有「一维运动」一项。 */
-  const [dimensionId, setDimensionId] = useState<string>("1d");
+  /** 当前学科下的子功能（维度）。目前只有「平面运动」一项。 */
+  const [dimensionId, setDimensionId] = useState<string>("planar");
   /** 当前选中的学科块。以后加流体力学/电磁学等，在这里多几个 id。 */
   const [disciplineId, setDisciplineId] = useState<string>("classical");
   const [argValues, setArgValues] = useState<
@@ -683,7 +683,7 @@ export default function App() {
               ))}
             </select>
           </label>
-          <span className="work-note">目前仅支持一维运动</span>
+          <span className="work-note">目前仅支持平面运动</span>
         </div>
 
         <div className="template-bar">
