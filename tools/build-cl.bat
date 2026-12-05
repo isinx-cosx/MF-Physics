@@ -128,6 +128,14 @@ echo [ld] probe_render.exe
 link /nologo /OUT:"%BIN%\probe_render.exe" render_d3d11.obj probe_render.obj d3d11.lib dxgi.lib user32.lib gdi32.lib
 if errorlevel 1 goto fail_rendld
 
+REM ---- mf_render.dll (loaded by the Rust host) -----------------------------
+REM Renderer must be a real DLL with an import library: the host links against
+REM it at build time, so no libloading / dlopen at runtime.
+echo [ld] mf_render.dll
+cl %CFLAGS% /DMF_RENDER_BUILD "%ROOT%\MF_Render\render_d3d11.cpp" /Fo"%OBJ%\render_dll.obj"
+link /nologo /DLL /OUT:"%BIN%\mf_render.dll" /IMPLIB:"%LIBD%\mf_render.lib" /DEF:"%ROOT%\MF_Render\mf_render.def" "%OBJ%\render_dll.obj" d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib
+if errorlevel 1 goto fail_renddll
+
 popd
 echo.
 echo [ok] output: %BIN%
@@ -169,6 +177,10 @@ exit /b 1
 :fail_probeld
 popd
 echo [ERROR] probe link failed
+exit /b 1
+:fail_renddll
+popd
+echo [ERROR] render dll link failed
 exit /b 1
 :fail_rendcc
 popd

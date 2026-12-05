@@ -1,0 +1,13 @@
+LIBRARY mf_render
+EXPORTS
+    mr_init
+    mr_resize
+    mr_render_frame
+    mr_shutdown
+    mr_last_error
+    mr_backend_name
+    mr_set_camera
+    mr_get_camera
+    mr_orbit
+    mr_get_view_proj
+    mr_screen_ray
