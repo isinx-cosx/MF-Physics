@@ -62,6 +62,13 @@ bool World::remove_body(int id) {
         std::remove_if(constraints_.begin(), constraints_.end(),
                        [id](const DistanceConstraint& c) { return c.a == id || c.b == id; }),
         constraints_.end());
+    // 滑轮同样要清。漏掉的后果不是崩溃（求解时会 find 不到而跳过），
+    // 而是留下一个**孤立的元件**：它继续出现在 world_state.pulleys 里、
+    // 继续被 element_count 统计，前端则因为端点找不到而静默不画 ——
+    // "看不见但一直在"，是最难发现的那类残留。
+    pulleys_.erase(std::remove_if(pulleys_.begin(), pulleys_.end(),
+                                  [id](const Pulley& p) { return p.a == id || p.b == id; }),
+                   pulleys_.end());
     return true;
 }
 

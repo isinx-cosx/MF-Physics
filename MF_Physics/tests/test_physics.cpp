@@ -909,6 +909,41 @@ void test_rope_vs_rod() {
                                      std::to_string(d_rod) + "）");
 }
 
+// ── ⑱ 删除刚体时，引用它的元件必须一并清除 ───────────────────────────────
+//
+// 漏清的后果不是崩溃（求解时 find 不到会跳过），而是留下**孤立元件**：
+// 它继续出现在 world_state 里、继续被 element_count 统计，
+// 前端则因为端点找不到而静默不画 —— "看不见但一直在"，最难发现。
+void test_element_cleanup() {
+    call("world_create",
+         R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+    call("world_add_body", R"({"shape":"circle","x":-1,"y":3,"radius":0.2,"mass":1})");
+    call("world_add_body", R"({"shape":"circle","x":1,"y":3,"radius":0.2,"mass":1})");
+
+    call("world_add_pulley", R"({"a":1,"b":2,"center_x":0,"center_y":6})");
+    call("world_add_spring", R"({"a":1,"anchor_x":0,"anchor_y":6,"k":30,"rest":1})");
+    call("world_add_constraint", R"({"a":1,"b":2,"length":2.0,"kind":1})");
+
+    {
+        const Value s = call("world_state", "{}");
+        check(val(s)["pulleyCount"].as_double() == 1.0, "应记录 1 个滑轮");
+        check(val(s)["springCount"].as_double() == 1.0, "应记录 1 根弹簧");
+        check(val(s)["constraintCount"].as_double() == 1.0, "应记录 1 个约束");
+    }
+
+    call("world_remove_body", R"({"id":1})");
+
+    {
+        const Value s = call("world_state", "{}");
+        check(val(s)["pulleyCount"].as_double() == 0.0,
+              "删除刚体后引用它的滑轮应被连带清除");
+        check(val(s)["springCount"].as_double() == 0.0,
+              "删除刚体后引用它的弹簧应被连带清除");
+        check(val(s)["constraintCount"].as_double() == 0.0,
+              "删除刚体后引用它的约束应被连带清除");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -929,6 +964,7 @@ int main() {
     test_ceiling();
     test_pulley();
     test_rope_vs_rod();
+    test_element_cleanup();
 
     std::cout << "test_physics: " << g_passed << " 通过, " << g_failed << " 失败\n";
     for (const auto& e : g_errors) std::cout << "  错误: " << e << "\n";
