@@ -128,8 +128,8 @@ fn main() {
 
             let win = tauri::WebviewWindowBuilder::new(app, "main", start_url)
                 .title("MF-Physics")
-                .inner_size(1280.0, 840.0)
-                .min_inner_size(1000.0, 660.0)
+                .inner_size(1580.0, 900.0)
+                .min_inner_size(1240.0, 700.0)
                 .data_directory(data_dir)
                 /* ⚠ 先**不显示**。为什么：`about:blank` 的底色是**纯白**，
                  * 窗口一建出来就露给用户，看起来是一个空白的老式窗口。

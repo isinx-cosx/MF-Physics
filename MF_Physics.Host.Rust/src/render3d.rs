@@ -13,7 +13,9 @@ use std::time::Duration;
 use windows::core::w;
 use windows::Win32::Foundation::{HWND, RECT};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, GetClientRect, WINDOW_EX_STYLE, WS_CHILD, WS_CLIPSIBLINGS, WS_VISIBLE,
+    CreateWindowExW, GetClientRect, SetWindowPos, SWP_NOZORDER, WINDOW_EX_STYLE, WINDOW_STYLE, WS_CHILD,
+    WS_CLIPSIBLINGS,
+    WS_VISIBLE,
 };
 
 #[repr(C)]
@@ -40,6 +42,7 @@ struct MrFrameDesc {
 #[link(name = "mf_render", kind = "dylib")]
 unsafe extern "C" {
     fn mr_init(hwnd: *mut c_void, width: i32, height: i32) -> i32;
+    fn mr_resize(width: i32, height: i32) -> i32;
     fn mr_render_frame(desc: *const MrFrameDesc) -> i32;
     fn mr_last_error() -> *const u8;
     fn mr_backend_name() -> *const u8;
@@ -89,6 +92,37 @@ fn test_instances() -> Vec<f32> {
     v
 }
 
+
+/// 窗口尺寸变化时重新摆放子窗口。
+///
+/// 为什么必须有这一步：子窗口是在 setup 阶段建的，那时主窗口还没到
+/// 最终的 inner_size（实测拿到的客户区是 832 宽），之后 Tauri 才把窗口
+/// 撑到 1580 —— 不跟随的话显示区会一直停在 416 px。
+fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
+    let mut rc = RECT::default();
+    // SAFETY: main 是该进程的主窗口句柄。
+    if unsafe { GetClientRect(main, &mut rc) }.is_err() {
+        return;
+    }
+    let cw = rc.right - rc.left;
+    let ch = rc.bottom - rc.top;
+    if cw <= 0 || ch <= 0 || (cw, ch) == *last {
+        return;
+    }
+    *last = (cw, ch);
+
+    let pane_w = 520.min(cw / 2).max(1);
+    let x = cw - pane_w;
+
+    // SAFETY: 三个句柄都是本进程内已创建的窗口。
+    unsafe {
+        let _ = SetWindowPos(child, None, x, 0, pane_w, ch, SWP_NOZORDER);
+        let _ = SetWindowPos(divider, None, x - 2, 0, 2, ch, SWP_NOZORDER);
+        mr_resize(pane_w, ch);
+    }
+    crate::logging::info(&format!("3D 视口随窗口调整：{pane_w}x{ch} @ x={x}（客户区 {cw}x{ch}）"));
+}
+
 pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     let hwnd = win.hwnd().map_err(|e| format!("取主窗口句柄失败：{e}"))?;
 
@@ -101,10 +135,35 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
         return Err(format!("主窗口太小（{cw}x{ch}），不建 3D 视口"));
     }
 
-    // 右侧 40% 给 3D，左侧留给 WebView2。
-    let pane_w = cw * 2 / 5;
+    // 显示区**固定 520 px**（要求 ≥ 500），其余全给 WebView2。
+    // 用百分比的话窗口一缩就可能低于 500 —— 而 3D 区域小于 500 时
+    // 相机取景与拾取都会明显失真。
+    let pane_w = 520.min(cw / 2).max(1);
     let x = cw - pane_w;
 
+    // 分隔线：2 px 蚀刻竖线，正好落在显示区与浮窗区之间。
+    // 仍用 STATIC 预定义类（SS_ETCHEDVERT），不引入自注册窗口类。
+    const SS_ETCHEDVERT: u32 = 0x0000_001F;
+    // SAFETY: 同下，参数均为本进程内的合法值。
+    let divider = unsafe {
+        CreateWindowExW(
+            WINDOW_EX_STYLE(0),
+            w!("STATIC"),
+            w!(""),
+            WS_CHILD | WS_VISIBLE | WINDOW_STYLE(SS_ETCHEDVERT),
+            x - 2,
+            0,
+            2,
+            ch,
+            Some(hwnd),
+            None,
+            None,
+            None,
+        )
+    };
+    if divider.is_err() {
+        crate::logging::warn("分隔线窗口创建失败（不影响 3D 视口）");
+    }
     // SAFETY: 全部参数都是本进程内的合法值；STATIC 是系统预定义窗口类。
     let child: HWND = unsafe {
         CreateWindowExW(
@@ -152,12 +211,42 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     unsafe { mr_set_camera(&cam) };
 
     let instances = test_instances();
+    // 主线程建完窗口后尺寸还会变，帧循环里跟随。
+    // HWND 不是 Send，跨线程只能传裸地址，进线程再重建。
+    let main_raw = hwnd.0 as usize;
+    let child_raw = child.0 as usize;
+    let div_raw = divider.map(|h| h.0 as usize).unwrap_or(0);
+
+    let mut last = (0, 0);
+    // SAFETY: 三个句柄在本进程内已创建，线程存活期间不会销毁。
+    unsafe {
+        sync_layout(
+            HWND(main_raw as *mut c_void),
+            HWND(child_raw as *mut c_void),
+            HWND(div_raw as *mut c_void),
+            &mut last,
+        );
+    }
+
+    let mut tick: u32 = 0;
     std::thread::Builder::new()
         .name("mf-render3d".into())
         .spawn(move || {
             let mut view = [0f32; 16];
             let mut proj = [0f32; 16];
             loop {
+                tick = tick.wrapping_add(1);
+                if tick % 20 == 0 {
+                    // SAFETY: 同创建处，句柄在整个进程生命周期内有效。
+                    unsafe {
+                        sync_layout(
+                            HWND(main_raw as *mut c_void),
+                            HWND(child_raw as *mut c_void),
+                            HWND(div_raw as *mut c_void),
+                            &mut last,
+                        );
+                    }
+                }
                 // SAFETY: 两个缓冲都是本线程栈上、长度正确。
                 unsafe { mr_get_view_proj(view.as_mut_ptr(), proj.as_mut_ptr()) };
                 let desc = MrFrameDesc {
