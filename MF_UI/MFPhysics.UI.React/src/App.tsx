@@ -47,6 +47,7 @@ import type {
 } from "./lib/engine/types";
 import { runScenario, seedIfEmpty } from "./lib/engine/scenarios";
 import { engineCall, errorText, saveText } from "./lib/bridge";
+import { PAGE_BY_MODE, DEFAULT_WORK_MODE } from "./pages/pages";
 
 const DEFAULT_GROUND: GroundInfo = { enabled: true, y: 0 };
 
@@ -594,6 +595,18 @@ export default function App() {
           {status.info?.units && <span title="引擎约定的单位">{status.info.units}</span>}
         </div>
       </header>
+
+      {/* 功能页：整页覆盖，而不是塞进右侧参数面板。
+          浏览型页面（清单、信息）与工作页的形态完全不同。 */}
+      {(() => {
+        const Page = PAGE_BY_MODE[selectedModeId];
+        if (!Page) return null;
+        return (
+          <div className="page-overlay">
+            <Page onClose={() => setSelectedModeId(DEFAULT_WORK_MODE)} />
+          </div>
+        );
+      })()}
 
       <aside className="sidebar">
         {MODE_GROUPS.map((group) => (

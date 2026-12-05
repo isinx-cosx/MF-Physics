@@ -1049,3 +1049,144 @@ button:disabled {
   flex: none;
   white-space: nowrap;
 }
+
+/* ── 功能页（独立整页，不是参数面板） ─────────────────────────────────── */
+.page-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  background: #f6f7f9;
+  overflow: auto;
+  padding: 28px 40px 48px;
+}
+
+.page {
+  max-width: 1080px;
+  margin: 0 auto;
+}
+
+.page-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 20px;
+}
+
+.page-titles h1 {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.page-sub {
+  margin: 6px 0 0;
+  font-size: 13px;
+  color: #64748b;
+}
+
+.page-back {
+  flex: 0 0 auto;
+  padding: 7px 14px;
+  font-size: 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  color: #334155;
+  cursor: pointer;
+}
+
+.page-back:hover {
+  border-color: #94a3b8;
+  background: #f8fafc;
+}
+
+.page-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 14px;
+}
+
+.page-search {
+  flex: 0 1 320px;
+  padding: 7px 10px;
+  font-size: 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+}
+
+.page-btn {
+  padding: 7px 14px;
+  font-size: 13px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  background: #fff;
+  cursor: pointer;
+}
+
+.page-count {
+  font-size: 12px;
+  color: #64748b;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-body {
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  overflow: hidden;
+}
+
+.page-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 13px;
+}
+
+.page-table th {
+  text-align: left;
+  padding: 10px 14px;
+  background: #f8fafc;
+  border-bottom: 1px solid #e2e8f0;
+  font-weight: 600;
+  color: #475569;
+}
+
+.page-table td {
+  padding: 8px 14px;
+  border-bottom: 1px solid #f1f5f9;
+  color: #1e293b;
+}
+
+.page-table tbody tr:hover {
+  background: #f8fafc;
+  cursor: pointer;
+}
+
+.page-table tr.is-selected {
+  background: #eff6ff;
+}
+
+.page-table td.num {
+  color: #94a3b8;
+  font-variant-numeric: tabular-nums;
+}
+
+.page-table td.mono {
+  font-family: ui-monospace, Consolas, monospace;
+}
+
+.page-error {
+  padding: 14px;
+  color: #b91c1c;
+  font-size: 13px;
+}
+
+.page-empty {
+  padding: 24px 14px;
+  color: #64748b;
+  font-size: 13px;
+}
