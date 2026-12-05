@@ -596,18 +596,6 @@ export default function App() {
         </div>
       </header>
 
-      {/* 功能页：整页覆盖，而不是塞进右侧参数面板。
-          浏览型页面（清单、信息）与工作页的形态完全不同。 */}
-      {(() => {
-        const Page = PAGE_BY_MODE[selectedModeId];
-        if (!Page) return null;
-        return (
-          <div className="page-overlay">
-            <Page onClose={() => setSelectedModeId(DEFAULT_WORK_MODE)} />
-          </div>
-        );
-      })()}
-
       <aside className="sidebar">
         {MODE_GROUPS.map((group) => (
           <div className="group" key={group}>
@@ -674,6 +662,17 @@ export default function App() {
       </aside>
 
       <main className="main">
+        {/* 功能页挂在工作区内部：覆盖的只有中间这一列，
+            侧边栏与右侧面板照常可见可用。 */}
+        {(() => {
+          const Page = PAGE_BY_MODE[selectedModeId];
+          if (!Page) return null;
+          return (
+            <div className="page-overlay">
+              <Page onClose={() => setSelectedModeId(DEFAULT_WORK_MODE)} />
+            </div>
+          );
+        })()}
         {/* 学科工作页的页头：维度下拉框在这里，不在侧边栏 */}
         <div className="work-head">
           <span className="work-title">{discipline.label}</span>

@@ -1252,3 +1252,17 @@ button:disabled {
   background: #f1f5f9;
   color: #64748b;
 }
+
+/* 功能页只占工作区：定位基准是中间那一列，不是整个窗口 */
+.main {
+  position: relative;
+}
+
+.page-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 20;
+  background: #f6f7f9;
+  overflow: auto;
+  padding: 18px 22px 24px;
+}
