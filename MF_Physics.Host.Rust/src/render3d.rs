@@ -12,9 +12,11 @@ use std::time::Duration;
 
 use windows::core::{s, w, PCWSTR};
 use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX};
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, EnumWindows, GetAncestor, GetClientRect, GetWindowThreadProcessId, SetWindowPos,
+    CreateWindowExW, EnumWindows, FindWindowW, GetAncestor, GetClientRect, GetWindowThreadProcessId,
+    SetWindowPos,
     SetWindowTextW, GA_ROOT, HWND_TOP,
     SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE,
     WINDOW_STYLE, WS_CHILD,
@@ -176,6 +178,23 @@ fn test_instances() -> Vec<f32> {
 /// 为什么必须有这一步：子窗口是在 setup 阶段建的，那时主窗口还没到
 /// 最终的 inner_size（实测拿到的客户区是 832 宽），之后 Tauri 才把窗口
 /// 撑到 1580 —— 不跟随的话显示区会一直停在 416 px。
+fn scale_i(v: i32, dpi: i32) -> i32 {
+    ((v as i64 * dpi as i64) / 96).max(1) as i32
+}
+
+fn window_dpi(hwnd: HWND) -> i32 {
+    // SAFETY: 取 DC 只是为了读 DPI，读完立刻释放。
+    unsafe {
+        let hdc = GetDC(Some(hwnd));
+        if hdc.is_invalid() {
+            return 96;
+        }
+        let dpi = GetDeviceCaps(Some(hdc), LOGPIXELSX);
+        let _ = ReleaseDC(Some(hwnd), hdc);
+        if dpi > 0 { dpi } else { 96 }
+    }
+}
+
 fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     let mut rc = RECT::default();
     // SAFETY: main 是该进程的主窗口句柄。
@@ -187,6 +206,7 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     if cw <= 0 || ch <= 0 {
         return;
     }
+    let dpi = window_dpi(main);
     let changed = (cw, ch) != *last;
     *last = (cw, ch);
 
@@ -196,13 +216,17 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     // (207, 248, 844, 491)，来自 CDP 读 getBoundingClientRect。
     // 硬编码是因为宿主还没接"前端上报布局"的通道；
     // 接上之后这里应改成由前端测量后下发，否则窗口缩放就会错位。
+    // ⚠ 单位：DOM 的 getBoundingClientRect 给的是**逻辑像素**，
+    // 而 SetWindowPos / GetClientRect 用的是**物理像素**。
+    // 125% 缩放下两者差 1.25 倍 —— 之前所有"尺寸被钳小了"的怪现象
+    // （416 = 520×0.8、675 = 844×0.8）都是这个换算漏了。
     const VP_X: i32 = 219;
     const VP_Y: i32 = 185;
     const VP_W: i32 = 844;
     const VP_H: i32 = 491;
-    let x = VP_X;
-    let pane_w = VP_W.min((cw - VP_X - 8).max(1));
-    let pane_h = VP_H.min((ch - VP_Y - 8).max(1));
+    let x = scale_i(VP_X, dpi);
+    let pane_w = scale_i(VP_W, dpi).min((cw - x - 8).max(1));
+    let pane_h = scale_i(VP_H, dpi).min((ch - scale_i(VP_Y, dpi) - 8).max(1));
 
     // SAFETY: 三个句柄都是本进程内已创建的窗口。
     unsafe {
@@ -212,7 +236,7 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
             child,
             Some(HWND_TOP),
             x,
-            VP_Y,
+            scale_i(VP_Y, dpi),
             pane_w,
             pane_h,
             SWP_NOACTIVATE,
@@ -235,10 +259,21 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     // 而且会被网页内容盖住 —— 表现就是"画面空白 + 位置不对"。
     // 所以先回溯到顶层。
     // SAFETY: inner 是有效 HWND；GetAncestor 失败时回落为原值。
-    let by_root = unsafe { GetAncestor(inner, GA_ROOT) };
-    let hwnd = largest_top_level()
-        .or(if by_root.0.is_null() { None } else { Some(by_root) })
-        .unwrap_or(inner);
+    // 按类名直接找 Tauri 的顶层窗口。
+    //
+    // 实测本进程只有一个真正的顶层窗口：hwnd=5966604、class="Tauri Window"、
+    // 客户区 1580x900。而 win.hwnd() / GA_ROOT / 枚举最大窗口都指向了
+    // 另一个客户区只有 902 宽的窗口 —— 在那个窗口上算坐标和尺寸，
+    // 结果必然错位、且画在被遮挡的地方。
+    // SAFETY: 类名是常量，查找失败返回空句柄。
+    let by_class = unsafe { FindWindowW(w!("Tauri Window"), PCWSTR::null()) }.ok();
+    let hwnd = match by_class {
+        Some(h) => h,
+        None => {
+            let by_root = unsafe { GetAncestor(inner, GA_ROOT) };
+            if by_root.0.is_null() { inner } else { by_root }
+        }
+    };
     crate::logging::info(&format!("3D 父窗口：inner={:?} → root={:?}", inner.0, hwnd.0));
 
     let mut rc = RECT::default();
@@ -249,6 +284,7 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     if cw < 600 || ch < 300 {
         return Err(format!("主窗口太小（{cw}x{ch}），不建 3D 视口"));
     }
+    let dpi = window_dpi(hwnd);
 
     // 显示区**固定 520 px**（要求 ≥ 500），其余全给 WebView2。
     // 用百分比的话窗口一缩就可能低于 500 —— 而 3D 区域小于 500 时
@@ -259,13 +295,17 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
     // (207, 248, 844, 491)，来自 CDP 读 getBoundingClientRect。
     // 硬编码是因为宿主还没接"前端上报布局"的通道；
     // 接上之后这里应改成由前端测量后下发，否则窗口缩放就会错位。
+    // ⚠ 单位：DOM 的 getBoundingClientRect 给的是**逻辑像素**，
+    // 而 SetWindowPos / GetClientRect 用的是**物理像素**。
+    // 125% 缩放下两者差 1.25 倍 —— 之前所有"尺寸被钳小了"的怪现象
+    // （416 = 520×0.8、675 = 844×0.8）都是这个换算漏了。
     const VP_X: i32 = 219;
     const VP_Y: i32 = 185;
     const VP_W: i32 = 844;
     const VP_H: i32 = 491;
-    let x = VP_X;
-    let pane_w = VP_W.min((cw - VP_X - 8).max(1));
-    let pane_h = VP_H.min((ch - VP_Y - 8).max(1));
+    let x = scale_i(VP_X, dpi);
+    let pane_w = scale_i(VP_W, dpi).min((cw - x - 8).max(1));
+    let pane_h = scale_i(VP_H, dpi).min((ch - scale_i(VP_Y, dpi) - 8).max(1));
 
     // 分隔线：2 px 蚀刻竖线，正好落在显示区与浮窗区之间。
     // 仍用 STATIC 预定义类（SS_ETCHEDVERT），不引入自注册窗口类。
@@ -400,7 +440,7 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
                 if tick % 5 == 0 {
                     set_title(
                         HWND(main_raw as *mut c_void),
-                        &format!("MF-Physics — 3D: {body_count} 个实例"),
+                        &format!("3D {pane_w}x{pane_h} @{x},{VP_Y} cw={cw} n={body_count}"),
                     );
                     // SAFETY: 同创建处，句柄在整个进程生命周期内有效。
                     unsafe {
