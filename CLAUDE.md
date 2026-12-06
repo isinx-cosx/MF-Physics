@@ -242,3 +242,24 @@ MF_Physics\build\bin\probe_call.exe list_functions {}
 > 本规范不限制创造力，只保证长期维护的一致性。
 > 与 `docs/ARCHITECTURE.md` 冲突时，技术细节以 `docs/ARCHITECTURE.md` 为准，
 > 原则性条款以本文件为准。
+
+---
+
+## 13. README 同步约定
+
+`README.md` 是面向使用者的入口文档，**必须与代码同步**。
+
+以下任一情况发生时，同一次提交里更新 README：
+
+| 触发 | 更新哪节 |
+|---|---|
+| 新增 / 删除 action | §7（含 `kExpectedActionCount`） |
+| 新增模块或目录 | §3 |
+| 新增演示模板或元件 | §4 |
+| 渲染行为变化 | §8 |
+| 构建 / 测试命令变化 | §5 / §6 |
+| 缺口修复或新增缺口 | §9 |
+| 任何时候 | §1 的"最后更新"日期 |
+
+自查方法：`git diff --stat` 里若出现 `MF_Physics/`、`MF_Render/`、`MF_UI/` 的
+结构性改动，README 应当同时被修改。
