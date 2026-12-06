@@ -218,6 +218,18 @@ std::mutex& world3d_mutex() {
     return m;
 }
 
+/**
+ * 三维视口是否应该显示。
+ *
+ * 由前端在进入/离开「三维运动」时通过 world3d_ui 设置。
+ * 宿主拿不到"当前是哪个维度"，只能由前端告知 —— 否则视口会一直
+ * 盖在二维画布上（这正是用户报的问题）。
+ */
+bool& world3d_visible() {
+    static bool v = false;
+    return v;
+}
+
 void register_all() {
     // ── world_create ───────────────────────────────────────────────────────
     mf::registry::register_function(
@@ -853,6 +865,15 @@ void register_all() {
             "{x,y,z,hx,hy,hz,angle_y,mass,static}"));
 
     mf::registry::register_function(
+        "world3d_ui",
+        make_handler(
+            [](const Value& args) -> Value {
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+                world3d_visible() = get_bool_opt(args, "visible", false);
+                return Value(world3d_visible());
+            },
+            "{visible: bool}"));
+    mf::registry::register_function(
         "world3d_step",
         make_handler(
             [](const Value& args) -> Value {
@@ -931,6 +952,9 @@ const Registrar g_mechanics_registrar;
 //   我在这里踩过一次，靠 GetProcAddress 才确认。
 extern "C" __declspec(dllexport) int world3d_fill_instances(float* out, int capacity_floats) {
     std::lock_guard<std::mutex> lock(world3d_mutex());
+    // -1 = 前端说"当前不在三维运动"，宿主据此隐藏原生视口。
+    // 复用同一条通道，不额外开 ABI。
+    if (!world3d_visible()) return -1;
     mf::r3::World3D& w = world3d_instance();
     const int count = static_cast<int>(w.bodies.size());
     if (!out || capacity_floats < count * 16) return count;

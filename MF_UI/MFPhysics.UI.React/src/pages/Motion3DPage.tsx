@@ -157,6 +157,20 @@ export default function Motion3DPage() {
     reset();
   }, [reset]);
 
+  // 进出本页时开关原生视口。
+  // 宿主不知道"当前是哪个维度"，只能由前端告知；否则视口会一直
+  // 盖在二维画布上 —— 这正是之前的现象。
+  useEffect(() => {
+    engineCall("world3d_ui", { visible: true });
+    const t = window.setInterval(() => {
+      engineCall("world3d_ui", { visible: true });
+    }, 500);
+    return () => {
+      window.clearInterval(t);
+      engineCall("world3d_ui", { visible: false });
+    };
+  }, []);
+
   return (
     <PageShell
       title="三维运动"

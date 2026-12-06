@@ -17,7 +17,7 @@ use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumWindows, FindWindowW, GetAncestor, GetClientRect, GetWindowThreadProcessId,
     SetWindowPos,
-    SetWindowTextW, GA_ROOT, HWND_TOP,
+    SetWindowTextW, ShowWindow, GA_ROOT, HWND_TOP, SW_HIDE, SW_SHOW,
     SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE,
     WINDOW_STYLE, WS_CHILD,
     WS_CLIPSIBLINGS,
@@ -440,7 +440,7 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
                 if tick % 5 == 0 {
                     set_title(
                         HWND(main_raw as *mut c_void),
-                        &format!("3D {pane_w}x{pane_h} @{x},{VP_Y} cw={cw} n={body_count}"),
+                        &format!("3D {pane_w}x{pane_h} @{x},{} cw={cw} n={body_count}", scale_i(VP_Y, dpi)),
                     );
                     // SAFETY: 同创建处，句柄在整个进程生命周期内有效。
                     unsafe {
@@ -459,6 +459,13 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
                     // SAFETY: 缓冲长度由 body_count*16 保证；引擎持锁读，不会撕裂。
                     unsafe {
                         let n = f(instances.as_mut_ptr(), body_count * 16);
+                        // -1 = 前端说当前不在三维运动 → 隐藏原生视口。
+                        // 没有这条通道时，视口会一直盖在二维画布上。
+                        if n < 0 {
+                            let _ = ShowWindow(HWND(child_raw as *mut c_void), SW_HIDE);
+                        } else {
+                            let _ = ShowWindow(HWND(child_raw as *mut c_void), SW_SHOW);
+                        }
                         if n > body_count {
                             // 缓冲不够：按引擎报告的数量扩容，下一帧再画。
                             body_count = n + 64;
