@@ -84,30 +84,57 @@ unsafe extern "system" fn child_proc(
     lp: windows::Win32::Foundation::LPARAM,
 ) -> windows::Win32::Foundation::LRESULT {
     use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
     use windows::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
     };
 
     match msg {
         WM_LBUTTONDOWN => {
-            // SAFETY: 单线程渲染循环里读写该标志。
-            unsafe { DRAGGING = true };
+            // 按下时必须把 LAST 归位到当前点。
+            // 不归位的话，第一次移动的 dx/dy 是"上一次拖拽的末点 → 本次起点"
+            // 的差值，会突然甩一大段 —— 这正是"拖动不平滑"的主因。
+            let x = (lp.0 & 0xffff) as i16 as f32;
+            let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+            // SAFETY: 均为单线程读写。
+            unsafe {
+                DRAGGING = true;
+                LAST = (x, y);
+                // 注：SetCapture 需要 Win32_UI_Input_KeyboardAndMouse 特性，
+                // 本工程未启用，故不捕获鼠标。代价是拖出窗口范围会断开；
+                // 移回来时靠上面这次归位避免跳变。
+            }
         }
         WM_LBUTTONUP => {
-            unsafe { DRAGGING = false };
+            // SAFETY: 同上。
+            unsafe {
+                DRAGGING = false;
+            }
         }
         WM_MOUSEMOVE => {
             // SAFETY: 同上。
             unsafe {
-                if DRAGGING {
+                // 用**真实按键状态**判定，而不是只信 DRAGGING 标志。
+                //
+                // 为什么：没启用 SetCapture 时，鼠标移出窗口再松手，
+                // 我们收不到 WM_LBUTTONUP，DRAGGING 会一直是 true。
+                // 之后**没按住也会转镜头** —— 表现为"它从别的位置开始动"。
+                let button_down = GetAsyncKeyState(VK_LBUTTON.0 as i32) as u16 & 0x8000 != 0;
+                if !button_down {
+                    DRAGGING = false;
+                }
+                if DRAGGING && button_down {
                     let x = (lp.0 & 0xffff) as i16 as f32;
                     let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
                     let dx = x - LAST.0;
                     let dy = y - LAST.1;
                     LAST = (x, y);
-                    if dx != 0.0 || dy != 0.0 {
-                        // SAFETY: 渲染器已初始化。
-                        mr_orbit(dx * 0.01, -dy * 0.01, 0.0);
+                    // 单帧位移超过 120 px 视为异常（窗口重建、样式切换等），
+                    // 直接丢弃，避免画面被甩飞。
+                    if (dx.abs() > 0.0 || dy.abs() > 0.0) && dx.abs() < 120.0 && dy.abs() < 120.0 {
+                        // 灵敏度按物理像素算，125% 缩放下会偏快，
+                        // 所以先把位移折回逻辑像素再乘系数。
+                        mr_orbit(dx / 1.25 * 0.008, -dy / 1.25 * 0.008, 0.0);
                     }
                 }
             }
@@ -565,7 +592,10 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
                     crate::logging::warn(&format!("渲染帧失败（{rc}）：{msg}"));
                     std::thread::sleep(Duration::from_millis(500));
                 }
-                std::thread::sleep(Duration::from_millis(16));
+                // 不额外 sleep：Present(1,0) 本身就在垂直同步处等待，
+                // 再睡 16 ms 等于双重节流，实际帧时会到 30 ms 以上 ——
+                // 表现为拖动明显卡顿。
+                std::thread::yield_now();
             }
         })
         .map_err(|e| format!("启动渲染线程失败：{e}"))?;

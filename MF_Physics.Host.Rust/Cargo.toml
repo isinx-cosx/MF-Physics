@@ -24,6 +24,7 @@ windows = { version = "0.62.2", features = [
   "Win32_System_LibraryLoader",      # LoadLibraryW / GetProcAddress（引擎 FFI）
   "Win32_System_SystemInformation",  # GetLocalTime（日志时间戳）
   "Win32_UI_WindowsAndMessaging",    # CreateWindowExW / GetClientRect（3D 子窗口）
+  "Win32_UI_Input_KeyboardAndMouse", # GetAsyncKeyState：判断左键是否真的按着
   "Win32_Graphics_Gdi",              # STATIC 子窗口需要 GDI 类型
 ] }
 
