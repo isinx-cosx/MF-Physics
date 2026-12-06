@@ -66,6 +66,10 @@ struct GpuState {
     UINT instance_capacity = 0;
 
     ID3D11Buffer* cb_frame = nullptr;
+
+    // 调试三角形用的着色器（MF_3D_DEBUG=1 时才用到）
+    ID3D11VertexShader* vs_full = nullptr;
+    ID3D11PixelShader* ps_full = nullptr;
     ID3D11RasterizerState* raster = nullptr;
 
     int width = 0;
@@ -149,6 +153,8 @@ void release_all() {
     safe_release(g.ib_cube);
     safe_release(g.vb_instance);
     safe_release(g.cb_frame);
+    safe_release(g.vs_full);
+    safe_release(g.ps_full);
     safe_release(g.raster);
     safe_release(g.layout);
     safe_release(g.vs);
@@ -166,8 +172,14 @@ void release_all() {
 const char* kShaderSource = R"HLSL(
 cbuffer FrameCB : register(b0)
 {
-    float4x4 g_view;
-    float4x4 g_proj;
+    // ⚠ row_major 不能省。
+    //
+    // HLSL 从常量缓冲读矩阵时**默认按列主序**解释，而我们上传的是
+    // DirectXMath 生成的行主序数据 —— 不声明 row_major 就等于给着色器
+    // 喂了一个转置矩阵：顶点全被裁到视锥外，画面只剩清屏色，
+    // 而所有 API 都返回成功。这就是"渲染器没有报错但什么都不显示"的原因。
+    row_major float4x4 g_view;
+    row_major float4x4 g_proj;
 };
 
 struct VSIn
@@ -217,6 +229,29 @@ VSOut VSMain(VSIn i)
 float4 PSMain(VSOut i) : SV_TARGET
 {
     return float4(i.col, 1.0);
+}
+)HLSL";
+
+// 调试用全屏三角形：不经过任何矩阵、不用顶点缓冲。
+//
+// 它的唯一目的是一次分清"画面为空"的两类原因：
+//   画得出来 → 管线与着色器正常，问题在 view/proj；
+//   画不出来 → 问题在管线本身（渲染目标 / 视口 / Present）。
+// 由环境变量 MF_3D_DEBUG=1 打开，默认关闭。
+const char* kDebugShader = R"HLSL(
+struct FSOut { float4 pos : SV_POSITION; };
+
+FSOut VSFull(uint id : SV_VertexID)
+{
+    float2 p = float2(id == 1 ? 3.0 : -1.0, id == 2 ? 3.0 : -1.0);
+    FSOut o;
+    o.pos = float4(p, 0.0, 1.0);
+    return o;
+}
+
+float4 PSFull(FSOut i) : SV_TARGET
+{
+    return float4(1.0, 0.2, 1.0, 1.0);
 }
 )HLSL";
 
@@ -277,6 +312,27 @@ HRESULT compile_shaders() {
 
     safe_release(vs_blob);
     safe_release(ps_blob);
+
+    // 调试三角形（独立编译；失败不影响主流程）
+    {
+        ID3DBlob* dv = nullptr;
+        ID3DBlob* dp = nullptr;
+        if (SUCCEEDED(D3DCompile(kDebugShader, std::strlen(kDebugShader), "debug.hlsl",
+                                 nullptr, nullptr, "VSFull", "vs_5_0", flags, 0, &dv,
+                                 nullptr))) {
+            g.device->CreateVertexShader(dv->GetBufferPointer(), dv->GetBufferSize(),
+                                         nullptr, &g.vs_full);
+            safe_release(dv);
+        }
+        if (SUCCEEDED(D3DCompile(kDebugShader, std::strlen(kDebugShader), "debug.hlsl",
+                                 nullptr, nullptr, "PSFull", "ps_5_0", flags, 0, &dp,
+                                 nullptr))) {
+            g.device->CreatePixelShader(dp->GetBufferPointer(), dp->GetBufferSize(),
+                                        nullptr, &g.ps_full);
+            safe_release(dp);
+        }
+    }
+
     if (FAILED(hr)) set_error("创建着色器/输入布局失败", hr);
     return hr;
 }
@@ -584,6 +640,23 @@ int mr_render_frame(const MrFrameDesc* desc) {
 
     const float clear[4] = {0.09f, 0.11f, 0.14f, 1.0f};
     g.ctx->ClearRenderTargetView(g.rtv, clear);
+
+    // MF_3D_DEBUG=1：先画一个洋红全屏三角形。
+    // 不用顶点缓冲、不经过任何矩阵 —— 它出来就说明管线是通的。
+    static const bool s_debug =
+        (GetEnvironmentVariableA("MF_3D_DEBUG", nullptr, 0) > 0);
+    if (s_debug && g.vs_full && g.ps_full) {
+        D3D11_VIEWPORT vp = {};
+        vp.Width = static_cast<float>(g.width);
+        vp.Height = static_cast<float>(g.height);
+        vp.MaxDepth = 1.0f;
+        g.ctx->RSSetViewports(1, &vp);
+        g.ctx->IASetInputLayout(nullptr);
+        g.ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        g.ctx->VSSetShader(g.vs_full, nullptr, 0);
+        g.ctx->PSSetShader(g.ps_full, nullptr, 0);
+        g.ctx->Draw(3, 0);
+    }
     g.ctx->ClearDepthStencilView(g.dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
 
     const int count = (desc && desc->instances && desc->instance_count > 0)
