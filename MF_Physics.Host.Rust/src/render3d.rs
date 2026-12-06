@@ -395,7 +395,7 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
             WINDOW_EX_STYLE(0),
             w!("STATIC"),
             w!(""),
-            WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS,
+            WS_CHILD | WS_CLIPSIBLINGS,  // 刻意不加 WS_VISIBLE：默认隐藏，由引擎状态决定何时显示
             x,
             0,
             pane_w,
@@ -465,6 +465,14 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
         );
     }
     let mut body_count: i32 = 512;
+    // 默认隐藏。没有这一句，创建出来的窗口会一直露着 ——
+    // 正是"不在三维运动时也出现"的原因。
+    if fill.is_none() {
+        // SAFETY: child 已创建。
+        unsafe {
+            let _ = ShowWindow(child, SW_HIDE);
+        }
+    }
     // 主线程建完窗口后尺寸还会变，帧循环里跟随。
     // 先按当前客户区摆好（此时窗口可能还没到最终尺寸，稍后帧循环会再跟）。
     {
