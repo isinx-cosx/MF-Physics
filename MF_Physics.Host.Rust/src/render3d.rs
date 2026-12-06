@@ -16,7 +16,7 @@ use windows::Win32::Graphics::Gdi::{GetDC, GetDeviceCaps, ReleaseDC, LOGPIXELSX}
 use windows::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, EnumWindows, FindWindowW, GetAncestor, GetClientRect, GetWindowThreadProcessId,
-    SetWindowPos,
+    SetWindowLongPtrW, SetWindowPos, GWLP_WNDPROC,
     SetWindowTextW, ShowWindow, GA_ROOT, HWND_TOP, SW_HIDE, SW_SHOW,
     SWP_NOACTIVATE, SWP_NOZORDER, WINDOW_EX_STYLE,
     WINDOW_STYLE, WS_CHILD,
@@ -54,6 +54,7 @@ unsafe extern "C" {
     fn mr_backend_name() -> *const u8;
     fn mr_set_camera(cam: *const MrCamera) -> i32;
     fn mr_get_view_proj(view: *mut f32, proj: *mut f32) -> i32;
+    fn mr_orbit(dyaw: f32, dpitch: f32, ddist: f32) -> i32;
 }
 
 unsafe fn cstr(p: *const u8) -> String {
@@ -68,6 +69,62 @@ unsafe fn cstr(p: *const u8) -> String {
 
 
 
+
+// ── 鼠标相机控制 ────────────────────────────────────────────────────────────
+//
+// 用**子类化**（SetWindowLongPtrW 换 WNDPROC）而不是自注册窗口类：
+// 我们只需要拦几个鼠标消息，注册新窗口类要多写 WNDCLASSW + hInstance，
+// 出错面更大。
+static mut DRAGGING: bool = false;
+
+unsafe extern "system" fn child_proc(
+    hwnd: HWND,
+    msg: u32,
+    wp: windows::Win32::Foundation::WPARAM,
+    lp: windows::Win32::Foundation::LPARAM,
+) -> windows::Win32::Foundation::LRESULT {
+    use windows::Win32::Foundation::LRESULT;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        DefWindowProcW, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
+    };
+
+    match msg {
+        WM_LBUTTONDOWN => {
+            // SAFETY: 单线程渲染循环里读写该标志。
+            unsafe { DRAGGING = true };
+        }
+        WM_LBUTTONUP => {
+            unsafe { DRAGGING = false };
+        }
+        WM_MOUSEMOVE => {
+            // SAFETY: 同上。
+            unsafe {
+                if DRAGGING {
+                    let x = (lp.0 & 0xffff) as i16 as f32;
+                    let y = ((lp.0 >> 16) & 0xffff) as i16 as f32;
+                    let dx = x - LAST.0;
+                    let dy = y - LAST.1;
+                    LAST = (x, y);
+                    if dx != 0.0 || dy != 0.0 {
+                        // SAFETY: 渲染器已初始化。
+                        mr_orbit(dx * 0.01, -dy * 0.01, 0.0);
+                    }
+                }
+            }
+        }
+        WM_MOUSEWHEEL => {
+            let delta = ((wp.0 >> 16) & 0xffff) as i16 as f32 / 120.0;
+            // SAFETY: 渲染器已初始化。
+            unsafe { mr_orbit(0.0, 0.0, -delta * 2.0) };
+        }
+        _ => {}
+    }
+    // SAFETY: 交回默认处理。
+    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+}
+
+#[allow(non_upper_case_globals)]
+static mut LAST: (f32, f32) = (0.0, 0.0);
 
 /// 找出本进程**最大的顶层窗口**作为 3D 子窗口的父窗口。
 ///
@@ -350,6 +407,16 @@ pub fn start(win: &tauri::WebviewWindow) -> Result<(), String> {
         )
     }
     .map_err(|e| format!("CreateWindowExW 失败：{e}"))?;
+
+    // 子类化：接管鼠标消息做轨道旋转。
+    // SAFETY: child 是刚创建的合法 HWND；回调在窗口销毁前一直有效。
+    unsafe {
+        SetWindowLongPtrW(
+            child,
+            GWLP_WNDPROC,
+            child_proc as usize as isize,
+        );
+    }
 
     // SAFETY: child 是刚创建的合法 HWND。
     let code = unsafe { mr_init(child.0, pane_w, ch) };
