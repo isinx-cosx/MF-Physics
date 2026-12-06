@@ -174,6 +174,7 @@ DLL 照常加载、`function_exists` 照常可调，只有 count 会掉。
 | **矩阵** | HLSL 常量缓冲**默认列主序**，DirectXMath 是行主序 → cbuffer 必须写 `row_major` |
 | 显隐 | 引擎 `world3d_ui` / `world3d_viewport` 的 visible 决定；子窗口创建时**不带** `WS_VISIBLE` |
 | 调试 | `MF_3D_DEBUG=1` 画全屏洋红三角形 —— 用来分清"矩阵问题"还是"管线问题" |
+| 后端 | **当前只有 D3D11**；D3D12 / Vulkan 通过 `mr_*` 同一套 C ABI 接入，换后端不改上层。详见 RENDER3D.md §10 |
 
 决策全文见 [`docs/RENDER3D.md`](docs/RENDER3D.md)。
 
