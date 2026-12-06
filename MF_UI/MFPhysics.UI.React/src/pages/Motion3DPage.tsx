@@ -63,6 +63,7 @@ export default function Motion3DPage() {
   const [running, setRunning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const timer = useRef<number | null>(null);
+  const slotRef = useRef<HTMLDivElement | null>(null);
 
   const refresh = useCallback(() => {
     const env = engineCall("world3d_state", {});
@@ -157,6 +158,41 @@ export default function Motion3DPage() {
     reset();
   }, [reset]);
 
+  // 把槽位的**实时矩形**上报给宿主。
+  //
+  // 原生子窗口不会跟着网页滚动，所以滚动/缩放/布局变化时都必须重报；
+  // 槽位完全滚出可视区时 visible=false，宿主据此隐藏并停止渲染。
+  useEffect(() => {
+    const push = () => {
+      const el = slotRef.current;
+      if (!el) return;
+      const r = el.getBoundingClientRect();
+      const vh = window.innerHeight || 1;
+      const vw = window.innerWidth || 1;
+      // 与可视区的交集：完全在外面就不渲染
+      const visible = r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
+      engineCall("world3d_viewport", {
+        x: Math.round(r.left),
+        y: Math.round(r.top),
+        w: Math.round(r.width),
+        h: Math.round(r.height),
+        visible,
+      });
+    };
+
+    push();
+    const onScroll = () => push();
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener("resize", onScroll);
+    const t = window.setInterval(push, 200);
+    return () => {
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener("resize", onScroll);
+      window.clearInterval(t);
+      engineCall("world3d_viewport", { x: 0, y: 0, w: 0, h: 0, visible: false });
+    };
+  }, []);
+
   // 进出本页时开关原生视口。
   // 宿主不知道"当前是哪个维度"，只能由前端告知；否则视口会一直
   // 盖在二维画布上 —— 这正是之前的现象。
@@ -217,7 +253,7 @@ export default function Motion3DPage() {
       {/* 原生视口就盖在这块空位上：尺寸与平面运动的渲染区一致
           （207,248,844,491，来自 CDP 实测）。这里留空是为了让页面
           内容不要钻到视口底下。 */}
-      <div className="viewport3d-slot" />
+      <div className="viewport3d-slot" ref={slotRef} />
 
       <div className="page-body">
         <table className="page-table">

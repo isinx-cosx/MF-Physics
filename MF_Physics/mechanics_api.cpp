@@ -230,6 +230,18 @@ bool& world3d_visible() {
     return v;
 }
 
+/**
+ * 前端上报的三维视口矩形（逻辑像素）与可见性。
+ *
+ * 为什么必须由前端上报：原生子窗口不会跟着网页滚动。
+ * 页面滚到哪里、槽位是否还在可视区，只有前端知道。
+ * 顺序：x, y, w, h, visible(0/1)
+ */
+float* world3d_viewport_store() {
+    static float r[5] = {0.0f, 0.0f, 0.0f, 0.0f, 0.0f};
+    return r;
+}
+
 void register_all() {
     // ── world_create ───────────────────────────────────────────────────────
     mf::registry::register_function(
@@ -865,6 +877,21 @@ void register_all() {
             "{x,y,z,hx,hy,hz,angle_y,mass,static}"));
 
     mf::registry::register_function(
+        "world3d_viewport",
+        make_handler(
+            [](const Value& args) -> Value {
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+                float* r = world3d_viewport_store();
+                r[0] = static_cast<float>(get_double_opt(args, "x", 0.0));
+                r[1] = static_cast<float>(get_double_opt(args, "y", 0.0));
+                r[2] = static_cast<float>(get_double_opt(args, "w", 0.0));
+                r[3] = static_cast<float>(get_double_opt(args, "h", 0.0));
+                r[4] = get_bool_opt(args, "visible", false) ? 1.0f : 0.0f;
+                world3d_visible() = r[4] > 0.5f;
+                return Value(static_cast<long long>(r[4] > 0.5f ? 1 : 0));
+            },
+            "{x: number, y: number, w: number, h: number, visible: bool}"));
+    mf::registry::register_function(
         "world3d_ui",
         make_handler(
             [](const Value& args) -> Value {
@@ -986,4 +1013,18 @@ extern "C" __declspec(dllexport) int world3d_fill_instances(float* out, int capa
         o += 16;
     }
     return count;
+}
+
+// 第 4 个 C ABI：把前端上报的视口矩形交给宿主。
+// 顺序 x, y, w, h, visible；返回 1 表示已有有效值。
+extern "C" __declspec(dllexport) int world3d_get_viewport(float* out) {
+    if (!out) return 0;
+    std::lock_guard<std::mutex> lock(world3d_mutex());
+    const float* r = world3d_viewport_store();
+    out[0] = r[0];
+    out[1] = r[1];
+    out[2] = r[2];
+    out[3] = r[3];
+    out[4] = r[4];
+    return 1;
 }
