@@ -279,6 +279,24 @@ fn window_dpi(hwnd: HWND) -> i32 {
     }
 }
 
+/// 读前端上报的视口矩形（x, y, w, h, visible），逻辑像素。
+///
+/// 每帧调一次 GetProcAddress 有点浪费，但代价是微秒级，
+/// 换来的是不必在启动阶段维护全局函数指针。
+fn read_viewport() -> [f32; 5] {
+    let mut out = [0f32; 5];
+    // SAFETY: 引擎 DLL 已加载；签名与 mechanics_api.cpp 一致。
+    unsafe {
+        if let Ok(h) = LoadLibraryW(w!("mf_physics.dll")) {
+            if let Some(p) = GetProcAddress(h, s!("world3d_get_viewport")) {
+                let f: unsafe extern "C" fn(*mut f32) -> i32 = std::mem::transmute(p);
+                f(out.as_mut_ptr());
+            }
+        }
+    }
+    out
+}
+
 fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     let mut rc = RECT::default();
     // SAFETY: main 是该进程的主窗口句柄。
@@ -294,23 +312,22 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
     let changed = (cw, ch) != *last;
     *last = (cw, ch);
 
-    // 三维视口放在**工作区**（和二维画布同一个位置），不贴右边。
-    // 左侧让出侧边栏 196 px，顶部让出页头 + 工具条，底部让出页脚。
-    // 与"平面运动"的渲染区**完全同尺寸**：实测二维画布矩形
-    // (207, 248, 844, 491)，来自 CDP 读 getBoundingClientRect。
-    // 硬编码是因为宿主还没接"前端上报布局"的通道；
-    // 接上之后这里应改成由前端测量后下发，否则窗口缩放就会错位。
-    // ⚠ 单位：DOM 的 getBoundingClientRect 给的是**逻辑像素**，
-    // 而 SetWindowPos / GetClientRect 用的是**物理像素**。
-    // 125% 缩放下两者差 1.25 倍 —— 之前所有"尺寸被钳小了"的怪现象
-    // （416 = 520×0.8、675 = 844×0.8）都是这个换算漏了。
-    const VP_X: i32 = 219;
-    const VP_Y: i32 = 185;
-    const VP_W: i32 = 844;
-    const VP_H: i32 = 491;
-    let x = scale_i(VP_X, dpi);
-    let pane_w = scale_i(VP_W, dpi).min((cw - x - 8).max(1));
-    let pane_h = scale_i(VP_H, dpi).min((ch - scale_i(VP_Y, dpi) - 8).max(1));
+    // 位置与尺寸**由前端上报**（.viewport3d-slot 的 getBoundingClientRect）。
+    //
+    // 为什么必须上报而不是硬编码：原生子窗口不会跟着网页滚动，
+    // 页面滚到哪里、槽位是否还在可视区，只有前端知道。
+    //
+    // ⚠ 单位：DOM 是**逻辑像素**，SetWindowPos 用**物理像素**，
+    // 125% 缩放下差 1.25 倍。漏了这一步会得到 416 / 675 之类
+    // "被钳小了"的怪尺寸。
+    let vp = read_viewport();
+    if vp[2] <= 1.0 || vp[3] <= 1.0 {
+        return;  // 前端还没量到，保持现状
+    }
+    let x = scale_i(vp[0] as i32, dpi);
+    let y = scale_i(vp[1] as i32, dpi);
+    let pane_w = scale_i(vp[2] as i32, dpi).min((cw - x).max(1));
+    let pane_h = scale_i(vp[3] as i32, dpi).min((ch - y).max(1));
 
     // SAFETY: 三个句柄都是本进程内已创建的窗口。
     unsafe {
@@ -320,7 +337,7 @@ fn sync_layout(main: HWND, child: HWND, divider: HWND, last: &mut (i32, i32)) {
             child,
             Some(HWND_TOP),
             x,
-            scale_i(VP_Y, dpi),
+            y,
             pane_w,
             pane_h,
             SWP_NOACTIVATE,
