@@ -521,11 +521,14 @@ int main() {
             {
                 const float dt = io.DeltaTime > 0.0f ? io.DeltaTime : 0.016f;
                 const float speed = g_cam.distance * 0.9f * dt;
-                const float fx = std::sin(g_cam.yaw);
-                const float fz = std::cos(g_cam.yaw);
-                // 右向 = 前向在水平面内顺时针 90°
-                const float rx = fz;
-                const float rz = -fx;
+                // 眼睛在 target + d·(sin yaw, ·, cos yaw)，
+                // 所以**视线方向**（眼睛指向 target）是 (−sin, −cos)。
+                // 写成 (+sin, +cos) 会让 W 后退、S 前进 —— 正好相反。
+                const float fx = -std::sin(g_cam.yaw);
+                const float fz = -std::cos(g_cam.yaw);
+                // 右向：yaw=0 时视线朝 −z，屏幕右方应是 +x
+                const float rx = -fz;
+                const float rz = fx;
 
                 // 用**硬件按键状态**而不是 ImGui 的按键事件。
                 //
