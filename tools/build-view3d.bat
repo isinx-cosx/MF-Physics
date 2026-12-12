@@ -43,7 +43,7 @@ cl /nologo /c /std:c++17 /EHsc /utf-8 /O2 /MD /W3 ^
 if errorlevel 1 goto fail
 
 echo [ld] mf-view3d.exe
-link /nologo /OUT:"%OUT%\mf-view3d.exe" "%OBJ%\*.obj" d3d11.lib dxgi.lib user32.lib gdi32.lib dwmapi.lib
+link /nologo /OUT:"%OUT%\mf-view3d.exe" "%OBJ%\*.obj" d3d11.lib dxgi.lib d3dcompiler.lib user32.lib gdi32.lib dwmapi.lib
 if errorlevel 1 goto fail
 
 echo [ok] %OUT%\mf-view3d.exe

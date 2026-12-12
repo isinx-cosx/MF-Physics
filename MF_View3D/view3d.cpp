@@ -13,12 +13,94 @@
 #include "imgui_impl_win32.h"
 
 #include <d3d11.h>
+#include <DirectXMath.h>
+#include <d3dcompiler.h>  // D3DCompile
 #include <windows.h>
 
+#include <cmath>
 #include <cstdio>
+#include <cstring>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
+
+// ── 场景渲染资源（与 ImGui 共用同一个 device / swapchain）───────────────────
+static ID3D11VertexShader* g_vs = nullptr;
+static ID3D11PixelShader* g_ps = nullptr;
+static ID3D11InputLayout* g_layout = nullptr;
+static ID3D11Buffer* g_vb_cube = nullptr;
+static ID3D11Buffer* g_ib_cube = nullptr;
+static ID3D11Buffer* g_vb_inst = nullptr;
+static UINT g_inst_cap = 0;
+static ID3D11Buffer* g_cb = nullptr;
+static ID3D11Texture2D* g_depth_tex = nullptr;
+static ID3D11DepthStencilView* g_dsv = nullptr;
+
+struct Camera {
+    float target[3] = {0.0f, 6.0f, 0.0f};
+    float distance = 34.0f;
+    float yaw = 0.6f;
+    float pitch = 0.45f;
+    float fov = 0.9076f;
+};
+static Camera g_cam;
+
+struct FrameCB {
+    float view[16];
+    float proj[16];
+};
+
+// 着色器与 MF_Render 的完全一致（含 row_major：HLSL 常量缓冲默认列主序，
+// 不声明就会喂进一个转置矩阵，顶点全被裁掉、画面只剩清屏色）。
+static const char* kSceneShader = R"HLSL(
+cbuffer FrameCB : register(b0)
+{
+    row_major float4x4 g_view;
+    row_major float4x4 g_proj;
+};
+
+struct VSIn
+{
+    float3 pos    : POSITION;
+    float3 nrm    : NORMAL;
+    float4 ipos   : I_POSSCALE;
+    float4 iquat  : I_QUAT;
+    float4 iscale : I_SCALEKIND;
+    float4 icolor : I_COLOR;
+};
+
+struct VSOut
+{
+    float4 pos : SV_POSITION;
+    float3 col : COLOR;
+};
+
+float3 quat_rotate(float4 q, float3 v)
+{
+    float3 u = q.xyz;
+    float w = q.w;
+    float3 t = 2.0 * cross(u, v);
+    return v + w * t + cross(u, t);
+}
+
+VSOut VSMain(VSIn i)
+{
+    VSOut o;
+    float3 scale = float3(i.ipos.w, i.iscale.x, i.iscale.y);
+    float3 world = i.ipos.xyz + quat_rotate(i.iquat, i.pos * scale);
+    float3 n = normalize(quat_rotate(i.iquat, i.nrm));
+    float4 vp = mul(float4(world, 1.0), g_view);
+    o.pos = mul(vp, g_proj);
+    float3 L = normalize(float3(0.45, 0.85, 0.35));
+    o.col = i.icolor.rgb * (max(dot(n, L), 0.0) * 0.7 + 0.3);
+    return o;
+}
+
+float4 PSMain(VSOut i) : SV_TARGET
+{
+    return float4(i.col, 1.0);
+}
+)HLSL";
 
 // ── D3D11 全局 ──────────────────────────────────────────────────────────────
 static ID3D11Device* g_device = nullptr;
@@ -72,6 +154,106 @@ static bool create_device(HWND hwnd, int w, int h) {
     return true;
 }
 
+// ── 场景渲染：初始化 ────────────────────────────────────────────────────────
+static bool scene_init(int w, int h) {
+    ID3DBlob* vsb = nullptr;
+    ID3DBlob* psb = nullptr;
+    const UINT flags = D3DCOMPILE_ENABLE_STRICTNESS | D3DCOMPILE_OPTIMIZATION_LEVEL3;
+
+    if (FAILED(D3DCompile(kSceneShader, strlen(kSceneShader), "scene.hlsl", nullptr, nullptr,
+                          "VSMain", "vs_5_0", flags, 0, &vsb, nullptr))) {
+        std::printf("view3d: VS 编译失败\n");
+        return false;
+    }
+    if (FAILED(D3DCompile(kSceneShader, strlen(kSceneShader), "scene.hlsl", nullptr, nullptr,
+                          "PSMain", "ps_5_0", flags, 0, &psb, nullptr))) {
+        std::printf("view3d: PS 编译失败\n");
+        vsb->Release();
+        return false;
+    }
+    g_device->CreateVertexShader(vsb->GetBufferPointer(), vsb->GetBufferSize(), nullptr, &g_vs);
+    g_device->CreatePixelShader(psb->GetBufferPointer(), psb->GetBufferSize(), nullptr, &g_ps);
+
+    D3D11_INPUT_ELEMENT_DESC elems[] = {
+        {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 12, D3D11_INPUT_PER_VERTEX_DATA, 0},
+        {"I_POSSCALE", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 0, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"I_QUAT", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 16, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"I_SCALEKIND", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 32, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+        {"I_COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 1, 48, D3D11_INPUT_PER_INSTANCE_DATA, 1},
+    };
+    g_device->CreateInputLayout(elems, 6, vsb->GetBufferPointer(), vsb->GetBufferSize(),
+                                &g_layout);
+    vsb->Release();
+    psb->Release();
+
+    // 单位立方体（24 顶点带面法线，36 索引）
+    struct V { float p[3]; float n[3]; };
+    const V verts[24] = {
+        {{0.5f,-0.5f,-0.5f},{1,0,0}},{{0.5f,0.5f,-0.5f},{1,0,0}},{{0.5f,0.5f,0.5f},{1,0,0}},{{0.5f,-0.5f,0.5f},{1,0,0}},
+        {{-0.5f,-0.5f,0.5f},{-1,0,0}},{{-0.5f,0.5f,0.5f},{-1,0,0}},{{-0.5f,0.5f,-0.5f},{-1,0,0}},{{-0.5f,-0.5f,-0.5f},{-1,0,0}},
+        {{-0.5f,0.5f,-0.5f},{0,1,0}},{{-0.5f,0.5f,0.5f},{0,1,0}},{{0.5f,0.5f,0.5f},{0,1,0}},{{0.5f,0.5f,-0.5f},{0,1,0}},
+        {{-0.5f,-0.5f,0.5f},{0,-1,0}},{{-0.5f,-0.5f,-0.5f},{0,-1,0}},{{0.5f,-0.5f,-0.5f},{0,-1,0}},{{0.5f,-0.5f,0.5f},{0,-1,0}},
+        {{-0.5f,-0.5f,0.5f},{0,0,1}},{{0.5f,-0.5f,0.5f},{0,0,1}},{{0.5f,0.5f,0.5f},{0,0,1}},{{-0.5f,0.5f,0.5f},{0,0,1}},
+        {{0.5f,-0.5f,-0.5f},{0,0,-1}},{{-0.5f,-0.5f,-0.5f},{0,0,-1}},{{-0.5f,0.5f,-0.5f},{0,0,-1}},{{0.5f,0.5f,-0.5f},{0,0,-1}},
+    };
+    unsigned int idx[36];
+    for (int f2 = 0; f2 < 6; ++f2) {
+        const unsigned int b = static_cast<unsigned int>(f2 * 4);
+        unsigned int* p = &idx[f2 * 6];
+        p[0]=b+0; p[1]=b+1; p[2]=b+2; p[3]=b+0; p[4]=b+2; p[5]=b+3;
+    }
+
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_IMMUTABLE;
+    bd.ByteWidth = sizeof(verts);
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    D3D11_SUBRESOURCE_DATA sd = {};
+    sd.pSysMem = verts;
+    g_device->CreateBuffer(&bd, &sd, &g_vb_cube);
+
+    bd.ByteWidth = sizeof(idx);
+    bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+    sd.pSysMem = idx;
+    g_device->CreateBuffer(&bd, &sd, &g_ib_cube);
+
+    D3D11_BUFFER_DESC cbd = {};
+    cbd.ByteWidth = sizeof(FrameCB);
+    cbd.Usage = D3D11_USAGE_DYNAMIC;
+    cbd.BindFlags = D3D11_BIND_CONSTANT_BUFFER;
+    cbd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    g_device->CreateBuffer(&cbd, nullptr, &g_cb);
+
+    // 深度缓冲
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = static_cast<UINT>(w);
+    td.Height = static_cast<UINT>(h);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    g_device->CreateTexture2D(&td, nullptr, &g_depth_tex);
+    g_device->CreateDepthStencilView(g_depth_tex, nullptr, &g_dsv);
+    return true;
+}
+
+/// 按容量扩容实例缓冲（2 的幂，避免每帧重建）。
+static bool ensure_inst(UINT need) {
+    if (need <= g_inst_cap && g_vb_inst) return true;
+    UINT cap = 64;
+    while (cap < need) cap *= 2;
+    if (g_vb_inst) { g_vb_inst->Release(); g_vb_inst = nullptr; }
+    D3D11_BUFFER_DESC bd = {};
+    bd.Usage = D3D11_USAGE_DYNAMIC;
+    bd.ByteWidth = cap * 16 * sizeof(float);
+    bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+    bd.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
+    if (FAILED(g_device->CreateBuffer(&bd, nullptr, &g_vb_inst))) return false;
+    g_inst_cap = cap;
+    return true;
+}
+
 int main() {
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -97,6 +279,8 @@ int main() {
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 2;
     }
+
+    if (!scene_init(kW, kH)) { std::printf("view3d: 场景初始化失败\n"); }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -159,10 +343,105 @@ int main() {
         ImGui::Text("%d 个物体", bodies);
         ImGui::End();
 
-        // 视口占位（后续由 mf_render 的实例化管线接管）
+        // ── 相机交互：鼠标在视口区域（侧边栏右侧）拖动 ──
+        {
+            const ImGuiIO& io = ImGui::GetIO();
+            const bool over_view = io.MousePos.x > 170.0f;
+            if (over_view) {
+                if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
+                    g_cam.yaw += io.MouseDelta.x * 0.006f;
+                    g_cam.pitch -= io.MouseDelta.y * 0.006f;
+                    if (g_cam.pitch > 1.5f) g_cam.pitch = 1.5f;
+                    if (g_cam.pitch < -1.5f) g_cam.pitch = -1.5f;
+                }
+                if (io.MouseWheel != 0.0f) {
+                    g_cam.distance -= io.MouseWheel * 2.5f;
+                    if (g_cam.distance < 4.0f) g_cam.distance = 4.0f;
+                    if (g_cam.distance > 300.0f) g_cam.distance = 300.0f;
+                }
+            }
+        }
+
+        // ── 清屏（整个渲染目标；ImGui 随后会在左侧覆盖侧边栏）──
         const float clear[4] = {0.09f, 0.11f, 0.14f, 1.0f};
-        g_context->OMSetRenderTargets(1, &g_rtv, nullptr);
+        g_context->OMSetRenderTargets(1, &g_rtv, g_dsv);
         g_context->ClearRenderTargetView(g_rtv, clear);
+        g_context->ClearDepthStencilView(g_dsv, D3D11_CLEAR_DEPTH, 1.0f, 0);
+
+        // ── 3D 场景：画在侧边栏右侧 ──
+        {
+            using namespace DirectX;
+            FrameCB cb = {};
+            const XMVECTOR target =
+                XMVectorSet(g_cam.target[0], g_cam.target[1], g_cam.target[2], 1.0f);
+            const float cp = std::cos(g_cam.pitch);
+            const float sp = std::sin(g_cam.pitch);
+            const XMVECTOR eye =
+                XMVectorSet(g_cam.target[0] + g_cam.distance * cp * std::sin(g_cam.yaw),
+                            g_cam.target[1] + g_cam.distance * sp,
+                            g_cam.target[2] + g_cam.distance * cp * std::cos(g_cam.yaw), 1.0f);
+            XMFLOAT4X4 v;
+            XMFLOAT4X4 p;
+            XMStoreFloat4x4(&v, XMMatrixLookAtLH(eye, target, XMVectorSet(0, 1, 0, 0)));
+            const float aspect = static_cast<float>(kW - 170) / static_cast<float>(kH);
+            XMStoreFloat4x4(&p, XMMatrixPerspectiveFovLH(g_cam.fov, aspect, 0.1f, 500.0f));
+            std::memcpy(cb.view, &v.m[0][0], sizeof(cb.view));
+            std::memcpy(cb.proj, &p.m[0][0], sizeof(cb.proj));
+
+            D3D11_MAPPED_SUBRESOURCE ms = {};
+            if (SUCCEEDED(g_context->Map(g_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &ms))) {
+                std::memcpy(ms.pData, &cb, sizeof(cb));
+                g_context->Unmap(g_cb, 0);
+            }
+
+            // 测试场景：8×8×4 = 256 个方块，彼此错开角度
+            static const int kCount = 256;
+            static float s_inst[kCount * 16];
+            static bool s_built = false;
+            if (!s_built) {
+                for (int i = 0; i < kCount; ++i) {
+                    const int ix = i % 8;
+                    const int iz = (i / 8) % 8;
+                    const int iy = i / 64;
+                    float* o = &s_inst[i * 16];
+                    o[0] = (ix - 3.5f) * 1.6f;
+                    o[1] = 0.6f + iy * 1.6f;
+                    o[2] = (iz - 3.5f) * 1.6f;
+                    o[3] = 0.5f;
+                    const float a = 0.3f * (ix + iz);
+                    o[4] = 0.0f; o[5] = std::sin(a * 0.5f); o[6] = 0.0f; o[7] = std::cos(a * 0.5f);
+                    o[8] = 0.5f; o[9] = 0.5f;
+                    o[10] = 1.0f; o[11] = static_cast<float>(i + 1);
+                    o[12] = 0.35f + 0.05f * iy; o[13] = 0.65f; o[14] = 0.92f - 0.05f * iy; o[15] = 0;
+                }
+                s_built = true;
+            }
+
+            if (ensure_inst(kCount)) {
+                D3D11_MAPPED_SUBRESOURCE im = {};
+                if (SUCCEEDED(g_context->Map(g_vb_inst, 0, D3D11_MAP_WRITE_DISCARD, 0, &im))) {
+                    std::memcpy(im.pData, s_inst, sizeof(s_inst));
+                    g_context->Unmap(g_vb_inst, 0);
+                }
+                D3D11_VIEWPORT vp = {};
+                vp.TopLeftX = 170.0f;
+                vp.Width = static_cast<float>(kW - 170);
+                vp.Height = static_cast<float>(kH);
+                vp.MaxDepth = 1.0f;
+                g_context->RSSetViewports(1, &vp);
+                g_context->IASetInputLayout(g_layout);
+                g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+                ID3D11Buffer* vbs[2] = {g_vb_cube, g_vb_inst};
+                UINT strides[2] = {24, 16 * sizeof(float)};
+                UINT offsets[2] = {0, 0};
+                g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                g_context->IASetIndexBuffer(g_ib_cube, DXGI_FORMAT_R32_UINT, 0);
+                g_context->VSSetShader(g_vs, nullptr, 0);
+                g_context->PSSetShader(g_ps, nullptr, 0);
+                g_context->VSSetConstantBuffers(0, 1, &g_cb);
+                g_context->DrawIndexedInstanced(36, kCount, 0, 0, 0);
+            }
+        }
 
         ImGui::Render();
         ImGui_ImplDX11_RenderDrawData(ImGui::GetDrawData());
