@@ -54,6 +54,10 @@ const MF_SPEC: &[MethodSpec] = &[
     //    这里缺席时 GetIDsOfNames 直接返回 DISP_E_UNKNOWNNAME，
     //    JS 侧看到的是 "未知名称 (0x80020006)"，而不是一个可读的错误。
     MethodSpec { name: "SaveText", params: &["name", "content"], ret: RetKind::Str },
+
+    // 打开独立的三维窗口（mf-view3d.exe，另一个进程，无 WebView2）。
+    // 与上面同样的教训：这里漏登记，JS 侧只会看到 "未知名称 (0x80020006)"。
+    MethodSpec { name: "Open3DWindow", params: &[], ret: RetKind::Str },
 ];
 
 const HOST_OBJECTS: &[(&str, &[MethodSpec])] = &[("mf", MF_SPEC)];

@@ -19,6 +19,7 @@ type DispatchFn = (name: string, argsJson: string) => string;
 type HostBridge = {
   Dispatch?: DispatchFn;
   SaveText?: (name: string, content: string) => string;
+  Open3DWindow?: () => string;
 };
 
 /**
@@ -181,4 +182,39 @@ export function errorText(env: Envelope): string {
 function describe(e: unknown): string {
   if (e instanceof Error) return e.message;
   return String(e);
+}
+
+/**
+ * 打开独立的三维窗口（另一个进程，无 WebView2）。
+ *
+ * 为什么由宿主启动而不是网页直接开：WebView2 里无法 spawn 进程，
+ * 而三维窗口是 native 程序。宿主负责找路径、启动、把 pid 报回来。
+ */
+export function open3DWindow(): Envelope {
+  const b = hostBridge();
+  if (!b || typeof b.Open3DWindow !== "function") {
+    return { isError: true, value: "宿主不支持打开三维窗口（缺少 Open3DWindow）" };
+  }
+  let raw: unknown;
+  try {
+    raw = b.Open3DWindow();
+  } catch (e) {
+    return { isError: true, value: `打开三维窗口失败: ${describe(e)}` };
+  }
+  if (typeof raw !== "string") {
+    return { isError: true, value: "宿主返回了非字符串结果" };
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed && typeof parsed === "object" && "isError" in parsed) {
+      const env = parsed as { isError?: unknown; value?: unknown };
+      return {
+        isError: env.isError === true,
+        value: env.value,
+      } as Envelope;
+    }
+    return { isError: false, value: parsed };
+  } catch {
+    return { isError: true, value: `宿主返回的不是 JSON：${raw.slice(0, 80)}` };
+  }
 }

@@ -44,6 +44,14 @@ fn err_envelope(msg: &str) -> String {
     out
 }
 
+/// 成功信封。与 err_envelope 对称，供宿主自己产生的成功结果使用。
+fn ok_envelope(msg: &str) -> String {
+    let mut out = String::from("{\"isError\":false,\"value\":");
+    push_json_str(&mut out, msg);
+    out.push('}');
+    out
+}
+
 /// 按 JSON 字符串规则转义并**带引号**追加（手拼 JSON；不引第三方库）
 fn push_json_str(out: &mut String, s: &str) {
     out.push('"');
@@ -120,7 +128,49 @@ fn mf(method: &str, args: &[Arg]) -> Ret {
             Ret::Str(save_text(name, content))
         }
 
+        // 打开独立的三维窗口（mf-view3d.exe）。
+        //
+        // 三维视口是**另一个进程**：它没有 WebView2，自带 ImGui 侧边栏，
+        // 与主界面并行运行、互不干扰。网页这边只负责把它拉起来。
+        //
+        // ⚠ 目前**不做单实例去重**：点两次就会有两个窗口、两份互不相干的
+        //   World3D。去重要枚举进程（本工程未引第三方库，代价不小），
+        //   先如实记下这个限制，等需要时再补。
+        "Open3DWindow" => Ret::Str(open_view3d()),
+
         other => Ret::Str(err_envelope(&format!("宿主对象 mf 没有方法 {other}"))),
+    }
+}
+
+/// 启动（或前置）三维独立窗口。
+///
+/// 路径查找顺序与 build-view3d.bat 的产物位置一致：先找 exe 同目录，
+/// 再找仓库里的 MF_View3D\build。找不到时返回可读错误，不静默失败。
+fn open_view3d() -> String {
+    use std::process::Command;
+
+    let exe_name = "mf-view3d.exe";
+    let mut candidates: Vec<std::path::PathBuf> = Vec::new();
+    if let Ok(here) = std::env::current_exe() {
+        if let Some(dir) = here.parent() {
+            candidates.push(dir.join(exe_name));
+            // target\debug → 仓库根
+            // target\debug → target → MF_Physics.Host.Rust → **仓库根**（三级）
+            if let Some(root) = dir.parent().and_then(|p| p.parent()).and_then(|p| p.parent()) {
+                candidates.push(root.join("MF_View3D").join("build").join(exe_name));
+            }
+        }
+    }
+
+    let Some(exe) = candidates.iter().find(|p| p.is_file()) else {
+        return err_envelope(&format!(
+            "找不到 {exe_name}（先运行 tools\\build-view3d.bat）"
+        ));
+    };
+
+    match Command::new(exe).spawn() {
+        Ok(child) => ok_envelope(&format!("已启动 {}（pid {}）", exe.display(), child.id())),
+        Err(e) => err_envelope(&format!("启动 {} 失败：{e}", exe.display())),
     }
 }
 

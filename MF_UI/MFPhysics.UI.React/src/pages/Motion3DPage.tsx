@@ -12,7 +12,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 
-import { engineCall, errorText } from "../lib/bridge";
+import { engineCall, errorText, open3DWindow } from "../lib/bridge";
 import PageShell from "./PageShell";
 
 type Body3D = {
@@ -228,6 +228,16 @@ export default function Motion3DPage() {
             onClick={() => setRunning((v) => !v)}
           >
             {running ? "暂停" : "播放"}
+          </button>
+          <button
+            type="button"
+            className="page-btn page-btn-primary"
+            onClick={() => {
+              const env = open3DWindow();
+              if (env.isError) setError(errorText(env));
+            }}
+          >
+            打开三维窗口
           </button>
           <button type="button" className="page-btn" onClick={stepOnce}>
             单步
