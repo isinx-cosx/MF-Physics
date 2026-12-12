@@ -21,6 +21,7 @@
 #include <cstdio>
 #include <cstring>
 #include <string>
+#include <vector>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -489,13 +490,73 @@ int main() {
             }
             const int kCount = body_count;
 
-            if (kCount > 0 && ensure_inst(static_cast<UINT>(kCount))) {
-                D3D11_MAPPED_SUBRESOURCE im = {};
-                if (SUCCEEDED(g_context->Map(g_vb_inst, 0, D3D11_MAP_WRITE_DISCARD, 0, &im))) {
-                    std::memcpy(im.pData, s_inst,
-                                static_cast<size_t>(kCount) * 16 * sizeof(float));
-                    g_context->Unmap(g_vb_inst, 0);
+            // 按 kind 分流：0 = 球，1 = 棱柱。
+            // 引擎给的实例布局里 offset 10 就是 kind（见 world3d_fill_instances）。
+            static float s_cube[4096 * 16];
+            static float s_sph[4096 * 16];
+            int cube_n = 0;
+            int sph_n = 0;
+            for (int i = 0; i < kCount; ++i) {
+                const float* src = &s_inst[i * 16];
+                float* dst = (src[10] < 0.5f) ? &s_sph[sph_n * 16] : &s_cube[cube_n * 16];
+                std::memcpy(dst, src, 16 * sizeof(float));
+                if (src[10] < 0.5f) ++sph_n; else ++cube_n;
+            }
+
+            // 球体网格：首次使用时生成（半径 0.5，与立方体缩放语义一致）
+            static ID3D11Buffer* s_vb_sphere = nullptr;
+            static ID3D11Buffer* s_ib_sphere = nullptr;
+            static UINT s_sphere_idx = 0;
+            if (!s_vb_sphere) {
+                std::vector<float> sv;
+                std::vector<unsigned> si;
+                const int rings = 16;
+                const int segs = 24;
+                const float kPi = 3.14159265358979f;
+                for (int r = 0; r <= rings; ++r) {
+                    const float phi = kPi * static_cast<float>(r) / static_cast<float>(rings);
+                    for (int s2 = 0; s2 <= segs; ++s2) {
+                        const float th =
+                            2.0f * kPi * static_cast<float>(s2) / static_cast<float>(segs);
+                        const float nx = std::sin(phi) * std::cos(th);
+                        const float ny = std::cos(phi);
+                        const float nz = std::sin(phi) * std::sin(th);
+                        sv.push_back(nx * 0.5f);
+                        sv.push_back(ny * 0.5f);
+                        sv.push_back(nz * 0.5f);
+                        sv.push_back(nx);
+                        sv.push_back(ny);
+                        sv.push_back(nz);
+                    }
                 }
+                for (int r = 0; r < rings; ++r) {
+                    for (int s2 = 0; s2 < segs; ++s2) {
+                        const unsigned a = static_cast<unsigned>(r * (segs + 1) + s2);
+                        const unsigned b = static_cast<unsigned>((r + 1) * (segs + 1) + s2);
+                        si.push_back(a);
+                        si.push_back(b);
+                        si.push_back(a + 1);
+                        si.push_back(a + 1);
+                        si.push_back(b);
+                        si.push_back(b + 1);
+                    }
+                }
+                D3D11_BUFFER_DESC bd = {};
+                bd.Usage = D3D11_USAGE_IMMUTABLE;
+                bd.ByteWidth = static_cast<UINT>(sv.size() * sizeof(float));
+                bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+                D3D11_SUBRESOURCE_DATA sd = {};
+                sd.pSysMem = sv.data();
+                g_device->CreateBuffer(&bd, &sd, &s_vb_sphere);
+                bd.ByteWidth = static_cast<UINT>(si.size() * sizeof(unsigned));
+                bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+                D3D11_SUBRESOURCE_DATA sid = {};
+                sid.pSysMem = si.data();
+                g_device->CreateBuffer(&bd, &sid, &s_ib_sphere);
+                s_sphere_idx = static_cast<UINT>(si.size());
+            }
+
+            if ((cube_n > 0 || sph_n > 0) && ensure_inst(static_cast<UINT>(cube_n > sph_n ? cube_n : sph_n))) {
                 D3D11_VIEWPORT vp = {};
                 vp.TopLeftX = 170.0f;
                 vp.Width = static_cast<float>(kW - 170);
@@ -504,15 +565,38 @@ int main() {
                 g_context->RSSetViewports(1, &vp);
                 g_context->IASetInputLayout(g_layout);
                 g_context->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-                ID3D11Buffer* vbs[2] = {g_vb_cube, g_vb_inst};
-                UINT strides[2] = {24, 16 * sizeof(float)};
-                UINT offsets[2] = {0, 0};
-                g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
-                g_context->IASetIndexBuffer(g_ib_cube, DXGI_FORMAT_R32_UINT, 0);
                 g_context->VSSetShader(g_vs, nullptr, 0);
                 g_context->PSSetShader(g_ps, nullptr, 0);
                 g_context->VSSetConstantBuffers(0, 1, &g_cb);
-                g_context->DrawIndexedInstanced(36, static_cast<UINT>(kCount), 0, 0, 0);
+
+                UINT strides[2] = {24, 16 * sizeof(float)};
+                UINT offsets[2] = {0, 0};
+
+                // ① 棱柱：一套实例缓冲里先画棱柱
+                if (cube_n > 0 && g_vb_inst) {
+                    D3D11_MAPPED_SUBRESOURCE im = {};
+                    if (SUCCEEDED(g_context->Map(g_vb_inst, 0, D3D11_MAP_WRITE_DISCARD, 0, &im))) {
+                        std::memcpy(im.pData, s_cube, static_cast<size_t>(cube_n) * 16 * sizeof(float));
+                        g_context->Unmap(g_vb_inst, 0);
+                    }
+                    ID3D11Buffer* vbs[2] = {g_vb_cube, g_vb_inst};
+                    g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                    g_context->IASetIndexBuffer(g_ib_cube, DXGI_FORMAT_R32_UINT, 0);
+                    g_context->DrawIndexedInstanced(36, static_cast<UINT>(cube_n), 0, 0, 0);
+                }
+
+                // ② 球：复用同一块实例缓冲（顺序画，不冲突）
+                if (sph_n > 0 && g_vb_inst) {
+                    D3D11_MAPPED_SUBRESOURCE im = {};
+                    if (SUCCEEDED(g_context->Map(g_vb_inst, 0, D3D11_MAP_WRITE_DISCARD, 0, &im))) {
+                        std::memcpy(im.pData, s_sph, static_cast<size_t>(sph_n) * 16 * sizeof(float));
+                        g_context->Unmap(g_vb_inst, 0);
+                    }
+                    ID3D11Buffer* vbs[2] = {s_vb_sphere, g_vb_inst};
+                    g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                    g_context->IASetIndexBuffer(s_ib_sphere, DXGI_FORMAT_R32_UINT, 0);
+                    g_context->DrawIndexedInstanced(s_sphere_idx, static_cast<UINT>(sph_n), 0, 0, 0);
+                }
             }
         }
 
