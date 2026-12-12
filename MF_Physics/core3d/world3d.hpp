@@ -41,6 +41,9 @@ struct Body3D {
     Vec3 inertia_body{0.4, 0.4, 0.4}; ///< 主轴惯量（体坐标系）
 
     double restitution = 0.2;
+    /// 角速度阻尼（1/s）。真实球体停下靠滚动阻力，不是靠滑动摩擦 ——
+    /// 没有它，纯滚动是不耗能的，球会一直滚下去。
+    double angular_damping = 1.8;
     double friction_static = 0.6;
     double friction_kinetic = 0.4;
 
@@ -169,6 +172,9 @@ public:
         double penetration = 0.0;
         double friction = 0.5;
         double restitution = 0.2;
+    /// 角速度阻尼（1/s）。真实球体停下靠滚动阻力，不是靠滑动摩擦 ——
+    /// 没有它，纯滚动是不耗能的，球会一直滚下去。
+    double angular_damping = 1.8;
     };
 
     /** 测试与调试用：当前这一步会产生哪些接触（不推进状态）。 */
@@ -290,6 +296,10 @@ private:
             const Vec3 iwv = mat3_mul_vec(iw, b.angular_velocity);
             const Vec3 gyro = cross(b.angular_velocity, iwv) * -1.0;
             b.angular_velocity += mat3_mul_vec(b.inv_inertia_world(), gyro) * h;
+
+            // 滚动阻力：按指数衰减角速度。
+            // 用 1/(1+k·h) 而不是 (1-k·h)：后者在 k·h > 1 时会反号。
+            b.angular_velocity = b.angular_velocity / (1.0 + b.angular_damping * h);
 
             b.position += b.velocity * h;
 
@@ -688,9 +698,9 @@ private:
                 } else if (a.shape == Shape3D::Box && b.shape == Shape3D::Sphere) {
                     push_sphere_box(out, static_cast<int>(j), static_cast<int>(i));
                 }
-                // 盒-盒：SAT 与顶点流形已实现，法线不变量测试也通过，
-                // 但叠放仿真仍会把顶盒压穿（见 commit 说明）。
-                // 在没有定位之前不接入 —— 宁可显式缺失，不要静默错碰撞。
+                // 盒-盒：SAT 与顶点流形已实现，但叠放仍会压穿
+                // （实测 2.8 s 后顶盒降到 y = -1.3，说明接触生效但净效果向下）。
+                // 未定位前不接入 —— 宁可显式缺失，不要静默错碰撞。
             }
         }
     }

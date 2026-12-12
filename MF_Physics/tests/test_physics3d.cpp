@@ -168,6 +168,9 @@ void test_determinism() {
 void test_inertia_tensor() {
     // 绕主轴旋转：ω 与 Iω 平行，陀螺项为零 → 角速度不变
     Body3D b = make_box(0.0, 0.0, 0.0, {0.5, 1.0, 2.0}, 1.0);
+    // 这条测的是**无外力矩时的陀螺行为**，滚动阻尼属于额外的耗散，
+    // 必须关掉才能验证"主轴旋转角速度不变"。
+    b.angular_damping = 0.0;
     b.orientation = quat_from_axis_angle({0.0, 1.0, 0.0}, 0.4);
     b.angular_velocity = {0.0, 2.0, 0.0};  // 正是 y 主轴
 
