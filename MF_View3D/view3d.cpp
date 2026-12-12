@@ -110,6 +110,10 @@ static ID3D11DeviceContext* g_context = nullptr;
 static IDXGISwapChain* g_swap = nullptr;
 static ID3D11RenderTargetView* g_rtv = nullptr;
 static bool g_running = true;
+// 当前客户区像素尺寸。WM_SIZE 时更新，渲染每帧读它 ——
+// 用启动时的常量会让画面永远停在初始大小。
+static int g_client_w = 0;
+static int g_client_h = 0;
 
 // ImGui 的 Win32 后端需要这个声明（官方示例的做法）
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
@@ -123,6 +127,8 @@ static bool create_device(HWND hwnd, int w, int h);
 /// 而且用户拖大窗口时更要重建，否则内容永远停在初始尺寸。
 static void resize_targets(int w, int h) {
     if (!g_swap || w <= 0 || h <= 0) return;
+    g_client_w = w;
+    g_client_h = h;
     g_context->OMSetRenderTargets(0, nullptr, nullptr);
     if (g_rtv) {
         g_rtv->Release();
@@ -382,6 +388,8 @@ int main() {
         return 2;
     }
 
+    g_client_w = px_w;
+    g_client_h = px_h;
     if (!scene_init(px_w, px_h)) { std::printf("view3d: 场景初始化失败\n"); }
 
     // DPI 缩放系数：字体与控件尺寸都要乘它
@@ -448,7 +456,7 @@ int main() {
 
         // 左侧栏
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(side_w, static_cast<float>(px_h)));
+        ImGui::SetNextWindowSize(ImVec2(side_w, static_cast<float>(g_client_h)));
         ImGui::Begin("##side", nullptr,
                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
@@ -579,7 +587,8 @@ int main() {
             XMFLOAT4X4 v;
             XMFLOAT4X4 p;
             XMStoreFloat4x4(&v, XMMatrixLookAtLH(eye, target, XMVectorSet(0, 1, 0, 0)));
-            const float aspect = (static_cast<float>(px_w) - side_w) / static_cast<float>(px_h);
+            const float aspect = (static_cast<float>(g_client_w) - side_w) /
+                                 static_cast<float>(g_client_h > 0 ? g_client_h : 1);
             XMStoreFloat4x4(&p, XMMatrixPerspectiveFovLH(g_cam.fov, aspect, 0.1f, 500.0f));
             std::memcpy(cb.view, &v.m[0][0], sizeof(cb.view));
             std::memcpy(cb.proj, &p.m[0][0], sizeof(cb.proj));
@@ -675,8 +684,8 @@ int main() {
             if ((cube_n > 0 || sph_n > 0) && ensure_inst(static_cast<UINT>(cube_n > sph_n ? cube_n : sph_n))) {
                 D3D11_VIEWPORT vp = {};
                 vp.TopLeftX = side_w;
-                vp.Width = static_cast<float>(px_w) - side_w;
-                vp.Height = static_cast<float>(px_h);
+                vp.Width = static_cast<float>(g_client_w) - side_w;
+                vp.Height = static_cast<float>(g_client_h);
                 vp.MaxDepth = 1.0f;
                 g_context->RSSetViewports(1, &vp);
                 g_context->IASetInputLayout(g_layout);
