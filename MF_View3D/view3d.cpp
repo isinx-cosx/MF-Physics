@@ -20,6 +20,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <string>
 
 #pragma comment(lib, "d3d11.lib")
 #pragma comment(lib, "dxgi.lib")
@@ -254,6 +255,49 @@ static bool ensure_inst(UINT need) {
     return true;
 }
 
+// ── 引擎 FFI ────────────────────────────────────────────────────────────────
+// 直接调 mf_physics.dll 的两个入口：physics_call（JSON 动作）
+// 与 world3d_fill_instances（实例缓冲直通）。
+typedef int (*fn_call_t)(const char*, const char*, char*, int);
+typedef int (*fn_fill_t)(float*, int);
+
+static HMODULE g_engine = nullptr;
+static fn_call_t g_physics_call = nullptr;
+static fn_fill_t g_fill = nullptr;
+
+static bool engine_load() {
+    // 先找 exe 同目录（构建脚本会拷一份），再找仓库里的引擎产物目录。
+    const wchar_t* kPaths[] = {
+        L"mf_physics.dll",
+        L"..\\..\\MF_Physics\\build\\bin\\mf_physics.dll",
+    };
+    for (const wchar_t* p : kPaths) {
+        g_engine = LoadLibraryW(p);
+        if (g_engine) break;
+    }
+    if (!g_engine) {
+        std::printf("view3d: 找不到 mf_physics.dll\n");
+        return false;
+    }
+    g_physics_call = reinterpret_cast<fn_call_t>(GetProcAddress(g_engine, "physics_call"));
+    g_fill = reinterpret_cast<fn_fill_t>(GetProcAddress(g_engine, "world3d_fill_instances"));
+    if (!g_physics_call || !g_fill) {
+        std::printf("view3d: 引擎缺少 physics_call / world3d_fill_instances\n");
+        return false;
+    }
+    return true;
+}
+
+/// 调一个 JSON 动作，返回原始信封字符串（失败时返回空串）。
+static std::string call(const char* name, const char* args) {
+    if (!g_physics_call) return {};
+    char buf[8192] = {0};
+    const int n = g_physics_call(name, args, buf, sizeof(buf));
+    if (n <= 0) return {};
+    return std::string(buf, static_cast<size_t>(n < static_cast<int>(sizeof(buf)) ? n
+                                                                                   : sizeof(buf) - 1));
+}
+
 int main() {
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -281,6 +325,16 @@ int main() {
     }
 
     if (!scene_init(kW, kH)) { std::printf("view3d: 场景初始化失败\n"); }
+    const bool engine_ok = engine_load();
+    std::printf("view3d: 引擎 %s\n", engine_ok ? "已加载" : "未加载（画面将是空的）");
+    int body_count = 0;
+    bool running = false;
+    if (engine_ok) {
+        call("world3d_create", R"({"reset":true,"gravity_y":-9.81,"ground_enabled":true})");
+        call("world3d_add_box",
+             R"({"x":0,"y":0.5,"z":0,"hx":3,"hy":0.5,"hz":3,"mass":1,"static":true})");
+        call("world3d_add_sphere", R"({"x":0,"y":4,"z":0,"radius":0.45,"mass":1})");
+    }
 
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
@@ -312,7 +366,6 @@ int main() {
     ShowWindow(hwnd, SW_SHOWDEFAULT);
     UpdateWindow(hwnd);
 
-    int bodies = 0;
     MSG msg = {};
     while (g_running) {
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE)) {
@@ -334,13 +387,39 @@ int main() {
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
         ImGui::TextUnformatted("三维运动");
         ImGui::Separator();
-        if (ImGui::Button("重置场景", ImVec2(-1, 0))) bodies = 2;
-        if (ImGui::Button("加球", ImVec2(-1, 0))) ++bodies;
-        if (ImGui::Button("加棱柱", ImVec2(-1, 0))) ++bodies;
-        if (ImGui::Button("播放 / 暂停", ImVec2(-1, 0))) {}
-        if (ImGui::Button("单步", ImVec2(-1, 0))) {}
+        if (ImGui::Button("重置场景", ImVec2(-1, 0)) && engine_ok) {
+            call("world3d_create", R"({"reset":true,"gravity_y":-9.81,"ground_enabled":true})");
+            call("world3d_add_box",
+                 R"({"x":0,"y":0.5,"z":0,"hx":3,"hy":0.5,"hz":3,"mass":1,"static":true})");
+            call("world3d_add_sphere", R"({"x":0,"y":4,"z":0,"radius":0.45,"mass":1})");
+        }
+        if (ImGui::Button("加球", ImVec2(-1, 0)) && engine_ok) {
+            // 位置按体数错开，避免全都叠在同一点
+            const float dx = static_cast<float>((body_count * 37) % 11) * 0.3f - 1.5f;
+            const float dz = static_cast<float>((body_count * 17) % 11) * 0.3f - 1.5f;
+            const float dy = 3.5f + static_cast<float>(body_count % 3) * 0.6f;
+            char args[256];
+            std::snprintf(args, sizeof(args),
+                          R"({"x":%.2f,"y":%.2f,"z":%.2f,"radius":0.45,"mass":1})", dx, dy, dz);
+            call("world3d_add_sphere", args);
+        }
+        if (ImGui::Button("加棱柱", ImVec2(-1, 0)) && engine_ok) {
+            const float dx = static_cast<float>((body_count * 23) % 7) * 0.5f - 1.5f;
+            const float dz = static_cast<float>((body_count * 29) % 7) * 0.5f - 1.5f;
+            const float dy = 3.0f + static_cast<float>(body_count % 4) * 0.8f;
+            char args[256];
+            std::snprintf(args, sizeof(args),
+                          R"({"x":%.2f,"y":%.2f,"z":%.2f,"hx":0.4,"hy":0.4,"hz":0.4,"mass":1})",
+                          dx, dy, dz);
+            call("world3d_add_box", args);
+        }
+        if (ImGui::Button(running ? "暂停" : "播放", ImVec2(-1, 0))) running = !running;
+        if (ImGui::Button("单步", ImVec2(-1, 0)) && engine_ok) {
+            call("world3d_step", R"({"dt":0.008,"substeps":4})");
+        }
         ImGui::Separator();
-        ImGui::Text("%d 个物体", bodies);
+        ImGui::Text("%d 个物体", body_count);
+        if (!engine_ok) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "引擎未加载");
         ImGui::End();
 
         // ── 相机交互：鼠标在视口区域（侧边栏右侧）拖动 ──
@@ -394,33 +473,27 @@ int main() {
                 g_context->Unmap(g_cb, 0);
             }
 
-            // 测试场景：8×8×4 = 256 个方块，彼此错开角度
-            static const int kCount = 256;
-            static float s_inst[kCount * 16];
-            static bool s_built = false;
-            if (!s_built) {
-                for (int i = 0; i < kCount; ++i) {
-                    const int ix = i % 8;
-                    const int iz = (i / 8) % 8;
-                    const int iy = i / 64;
-                    float* o = &s_inst[i * 16];
-                    o[0] = (ix - 3.5f) * 1.6f;
-                    o[1] = 0.6f + iy * 1.6f;
-                    o[2] = (iz - 3.5f) * 1.6f;
-                    o[3] = 0.5f;
-                    const float a = 0.3f * (ix + iz);
-                    o[4] = 0.0f; o[5] = std::sin(a * 0.5f); o[6] = 0.0f; o[7] = std::cos(a * 0.5f);
-                    o[8] = 0.5f; o[9] = 0.5f;
-                    o[10] = 1.0f; o[11] = static_cast<float>(i + 1);
-                    o[12] = 0.35f + 0.05f * iy; o[13] = 0.65f; o[14] = 0.92f - 0.05f * iy; o[15] = 0;
-                }
-                s_built = true;
+            // 推进一步（播放时）
+            if (engine_ok && running) {
+                call("world3d_step", R"({"dt":0.008,"substeps":4})");
             }
 
-            if (ensure_inst(kCount)) {
+            // 实例数据**全部来自引擎**：world3d_fill_instances 直接写进缓冲。
+            // 返回 -1 表示前端说"当前不显示"，这里视为 0。
+            static float s_inst[4096 * 16];
+            if (engine_ok && g_fill) {
+                const int n = g_fill(s_inst, 4096 * 16);
+                body_count = n > 0 ? n : 0;
+                // 每帧强制可见：fill 在不可见时返回 -1，画面就永远是空的。
+                call("world3d_ui", R"({"visible":true})");
+            }
+            const int kCount = body_count;
+
+            if (kCount > 0 && ensure_inst(static_cast<UINT>(kCount))) {
                 D3D11_MAPPED_SUBRESOURCE im = {};
                 if (SUCCEEDED(g_context->Map(g_vb_inst, 0, D3D11_MAP_WRITE_DISCARD, 0, &im))) {
-                    std::memcpy(im.pData, s_inst, sizeof(s_inst));
+                    std::memcpy(im.pData, s_inst,
+                                static_cast<size_t>(kCount) * 16 * sizeof(float));
                     g_context->Unmap(g_vb_inst, 0);
                 }
                 D3D11_VIEWPORT vp = {};
@@ -439,7 +512,7 @@ int main() {
                 g_context->VSSetShader(g_vs, nullptr, 0);
                 g_context->PSSetShader(g_ps, nullptr, 0);
                 g_context->VSSetConstantBuffers(0, 1, &g_cb);
-                g_context->DrawIndexedInstanced(36, kCount, 0, 0, 0);
+                g_context->DrawIndexedInstanced(36, static_cast<UINT>(kCount), 0, 0, 0);
             }
         }
 
