@@ -507,6 +507,43 @@ int main() {
                     if (g_cam.distance > 300.0f) g_cam.distance = 300.0f;
                 }
             }
+
+            // ── WASD 平移相机 ──
+            //
+            // 移动的是**环绕中心 target**，不是眼睛位置：
+            // 这样"绕物体转"和"走过去看"互不干扰，距离保持不变。
+            //
+            // 速度按 distance 缩放 —— 拉远时一步要跨得更大，
+            // 否则远距离下按半天还在原地。
+            //
+            // 只按水平面（yaw）分解方向，不跟 pitch 走：
+            // 俯视时按 W 会往天上飞，那不是用户要的"前"。
+            {
+                const float dt = io.DeltaTime > 0.0f ? io.DeltaTime : 0.016f;
+                const float speed = g_cam.distance * 0.9f * dt;
+                const float fx = std::sin(g_cam.yaw);
+                const float fz = std::cos(g_cam.yaw);
+                // 右向 = 前向在水平面内顺时针 90°
+                const float rx = fz;
+                const float rz = -fx;
+
+                float mx = 0.0f;
+                float mz = 0.0f;
+                float my = 0.0f;
+                if (ImGui::IsKeyDown(ImGuiKey_W)) { mx += fx; mz += fz; }
+                if (ImGui::IsKeyDown(ImGuiKey_S)) { mx -= fx; mz -= fz; }
+                if (ImGui::IsKeyDown(ImGuiKey_D)) { mx += rx; mz += rz; }
+                if (ImGui::IsKeyDown(ImGuiKey_A)) { mx -= rx; mz -= rz; }
+                if (ImGui::IsKeyDown(ImGuiKey_E)) my += 1.0f;
+                if (ImGui::IsKeyDown(ImGuiKey_Q)) my -= 1.0f;
+
+                g_cam.target[0] += mx * speed;
+                g_cam.target[1] += my * speed;
+                g_cam.target[2] += mz * speed;
+                // 别让目标沉到地面以下太多
+                if (g_cam.target[1] < -10.0f) g_cam.target[1] = -10.0f;
+                if (g_cam.target[1] > 200.0f) g_cam.target[1] = 200.0f;
+            }
         }
 
         // ── 清屏（整个渲染目标；ImGui 随后会在左侧覆盖侧边栏）──
