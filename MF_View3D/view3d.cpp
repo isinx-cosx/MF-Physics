@@ -101,6 +101,26 @@ int main() {
     IMGUI_CHECKVERSION();
     ImGui::CreateContext();
     ImGui::StyleColorsDark();
+
+    // ImGui 内置字体（ProggyClean）**没有中文字形**，中文会全部渲染成 '?'。
+    // 必须加载一个含 CJK 的系统字体，并给出中文字形范围。
+    {
+        ImGuiIO& io = ImGui::GetIO();
+        const char* kFonts[] = {
+            "C:\\Windows\\Fonts\\msyh.ttc",    // 微软雅黑（Win7+）
+            "C:\\Windows\\Fonts\\msyhl.ttc",
+            "C:\\Windows\\Fonts\\simhei.ttf",  // 黑体
+            "C:\\Windows\\Fonts\\simsun.ttc",  // 宋体
+        };
+        for (const char* path : kFonts) {
+            if (io.Fonts->AddFontFromFileTTF(path, 18.0f, nullptr,
+                                             io.Fonts->GetGlyphRangesChineseFull()) != nullptr) {
+                std::printf("view3d: 字体已加载 %s\n", path);
+                break;
+            }
+        }
+        // 全都失败时仍是默认字体（中文会显示为 ?），至少不会崩
+    }
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
 
