@@ -527,15 +527,24 @@ int main() {
                 const float rx = fz;
                 const float rz = -fx;
 
+                // 用**硬件按键状态**而不是 ImGui 的按键事件。
+                //
+                // 为什么：中文输入法激活时，字母键会被 IME 当作拼音输入吃掉，
+                // ImGui 收不到 IsKeyDown 事件，WASD 就完全失灵 ——
+                // 但物理按键状态始终可查，GetAsyncKeyState 一次不受影响。
+                auto key = [](int vk) { return (GetAsyncKeyState(vk) & 0x8000) != 0; };
+
                 float mx = 0.0f;
                 float mz = 0.0f;
                 float my = 0.0f;
-                if (ImGui::IsKeyDown(ImGuiKey_W)) { mx += fx; mz += fz; }
-                if (ImGui::IsKeyDown(ImGuiKey_S)) { mx -= fx; mz -= fz; }
-                if (ImGui::IsKeyDown(ImGuiKey_D)) { mx += rx; mz += rz; }
-                if (ImGui::IsKeyDown(ImGuiKey_A)) { mx -= rx; mz -= rz; }
-                if (ImGui::IsKeyDown(ImGuiKey_E)) my += 1.0f;
-                if (ImGui::IsKeyDown(ImGuiKey_Q)) my -= 1.0f;
+                if (key('W')) { mx += fx; mz += fz; }
+                if (key('S')) { mx -= fx; mz -= fz; }
+                if (key('D')) { mx += rx; mz += rz; }
+                if (key('A')) { mx -= rx; mz -= rz; }
+                if (key(VK_SPACE)) my += 1.0f;   // 上升
+                if (key(VK_SHIFT)) my -= 1.0f;   // 下降
+                if (key('E')) my += 1.0f;
+                if (key('Q')) my -= 1.0f;
 
                 g_cam.target[0] += mx * speed;
                 g_cam.target[1] += my * speed;
