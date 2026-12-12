@@ -862,41 +862,52 @@ export default function App() {
         </div>
       </main>
 
-      <aside className="rightbar">
-        <AddObjectPanel
-          spec={addSpec}
-          enabled={addReady}
-          disabledReason="引擎尚未提供 world_add_body，无法添加物体。"
-          onChange={setAddSpec}
-          onAdd={addAtDefault}
-        />
-        <ElementPanel
-          enabled={selectedId !== null}
-          disabledReason="先在视口里选中一个物体，再添加元件。"
-          onAdd={addElement}
-        />
-        <PropertyPanel
-          body={selectedBody}
-          editable={editReady}
-          onClear={() => setSelectedId(null)}
-          onPatch={patchBody}
-          onDelete={deleteSelected}
-        />
-        <ForcePanel
-          body={selectedBody}
-          enabled={stateReady}
-          disabledReason={
-            stateReady ? "" : "引擎尚未提供 world_state，拿不到受力数据。"
-          }
-        />
-      </aside>
+      {/*
+        * 右侧面板只属于**平面运动**。
+        *
+        * 为什么以前会漏：这些面板是在只有二维时写的，后来加了三维维度，
+        * 只换了中间那栏（PAGE_BY_MODE → Motion3DPage），两侧 aside 没加条件。
+        * 结果三维运动下照样显示，而且点「添加物体」加的是**看不见的二维刚体** ——
+        * 这些面板调的全是 world_add_body / world_state / world_forces。
+        */}
+      {dimensionId !== "space3d" && (
+        <aside className="rightbar">
+          <AddObjectPanel
+            spec={addSpec}
+            enabled={addReady}
+            disabledReason="引擎尚未提供 world_add_body，无法添加物体。"
+            onChange={setAddSpec}
+            onAdd={addAtDefault}
+          />
+          <ElementPanel
+            enabled={selectedId !== null}
+            disabledReason="先在视口里选中一个物体，再添加元件。"
+            onAdd={addElement}
+          />
+          <PropertyPanel
+            body={selectedBody}
+            editable={editReady}
+            onClear={() => setSelectedId(null)}
+            onPatch={patchBody}
+            onDelete={deleteSelected}
+          />
+          <ForcePanel
+            body={selectedBody}
+            enabled={stateReady}
+            disabledReason={
+              stateReady ? "" : "引擎尚未提供 world_state，拿不到受力数据。"
+            }
+          />
+        </aside>
+      )}
 
-      <aside className="rightbar2">
-        <DataPanel
-          report={report}
-          log={log}
-          onClearLog={() => setLog([])}
-        />
+      {dimensionId !== "space3d" && (
+        <aside className="rightbar2">
+          <DataPanel
+            report={report}
+            log={log}
+            onClearLog={() => setLog([])}
+          />
 
         <div className="panel">
           <div className="panel-head">引擎返回</div>
@@ -914,7 +925,8 @@ export default function App() {
             )}
           </div>
         </div>
-      </aside>
+        </aside>
+      )}
 
       <StatusBar
         status={status}
