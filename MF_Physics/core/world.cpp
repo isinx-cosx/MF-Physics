@@ -319,6 +319,11 @@ void World::integrate_one(double h) {
     // ② 弹簧力（位置相关，一个子步内视为常量）
     apply_springs();
 
+    // 外部力程序：弹簧之后、积分之前。
+    // 放在这里而不是 step 开头，是因为 integrate_one 每个子步都会
+    // clear_accumulators —— 放在开头的话只有第一个子步有力。
+    apply_external_forces(h);
+
     // ③ 积分
     for (auto& b : bodies_) {
         if (!b.is_dynamic()) continue;
@@ -670,6 +675,56 @@ bool World::all_finite() const {
 World& world() {
     static World w;
     return w;
+}
+
+}  // namespace mf
+
+namespace mf {
+
+void World::apply_external_forces(double h) {
+    if (!force_rules_ || force_rules_->empty()) return;
+
+    for (const force::Rule& rule : *force_rules_) {
+        if (!rule.err.empty()) continue;  // 编译失败的规则整条跳过
+
+        for (auto& b : bodies_) {
+            if (!b.is_dynamic()) continue;
+
+            if (rule.target == force::TargetKind::Id && b.id != rule.body_id) continue;
+            if (rule.target == force::TargetKind::Shape &&
+                static_cast<int>(b.shape.kind) != rule.shape) {
+                continue;
+            }
+
+            switch (rule.kind) {
+            case force::RuleKind::Constant:
+                b.force += Vec2{rule.fx, rule.fy};
+                break;
+            case force::RuleKind::Drag:
+                // F = -k·v：线性阻尼，最常用的"空气阻力"
+                b.force += Vec2{-rule.k * b.velocity.x, -rule.k * b.velocity.y};
+                break;
+            case force::RuleKind::Expr: {
+                force::VarSet v;
+                v.t = time_;
+                v.dt = h;
+                v.x = b.position.x;
+                v.y = b.position.y;
+                v.vx = b.velocity.x;
+                v.vy = b.velocity.y;
+                v.m = b.mass;
+                v.id = static_cast<double>(b.id);
+                const double fx = rule.ex.eval(v);
+                const double fy = rule.ey.eval(v);
+                // 非有限值整条丢弃：一个 NaN 会在几帧内污染整个场景
+                if (std::isfinite(fx) && std::isfinite(fy)) {
+                    b.force += Vec2{fx, fy};
+                }
+                break;
+            }
+            }
+        }
+    }
 }
 
 }  // namespace mf

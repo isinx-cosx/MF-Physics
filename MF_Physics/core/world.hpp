@@ -13,6 +13,7 @@
 #include <cstddef>
 #include <vector>
 
+#include "../force/force_program.hpp"
 #include "../force/forces.hpp"
 #include "body.hpp"
 #include "integrator.hpp"
@@ -161,6 +162,8 @@ private:
 
     /// 把弹簧力累加进各刚体的 force（每子步调用一次）
     void apply_springs();
+    /// 把**外部力程序**的力累加进 force（每子步调用，在弹簧之后、积分之前）
+    void apply_external_forces(double h);
     /// 位置-速度投影求解距离约束（每子步调用）
     void solve_constraints();
     /// 圆-圆碰撞（每步调用一次，不进子步 —— O(n²)，子步里跑代价翻倍）
@@ -170,6 +173,21 @@ private:
     std::vector<Spring> springs_;
     std::vector<DistanceConstraint> constraints_;
     std::vector<Pulley> pulleys_;
+
+    /**
+     * 外部力程序（用户用规则/表达式施加的力）。
+     *
+     * 用**指针**而不是成员：规则是数据、由 API 层持有，World 只负责执行。
+     * 复制一份会制造"改了规则但世界还在用旧规则"的不一致。
+     * 为空表示没有外部力。
+     */
+    const std::vector<force::Rule>* force_rules_ = nullptr;
+
+public:
+    /// 绑定外部力程序。传 nullptr 解除绑定。规则生命周期由调用方负责。
+    void set_force_rules(const std::vector<force::Rule>* rules) { force_rules_ = rules; }
+
+private:
     double time_ = 0.0;
     double last_dt_ = 0.0;
     long long step_index_ = 0;

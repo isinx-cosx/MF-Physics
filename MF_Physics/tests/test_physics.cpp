@@ -946,7 +946,54 @@ void test_element_cleanup() {
 
 }  // namespace
 
+// ── 外部力程序（走真实 C ABI）──────────────────────────────────────────
+void test_force_program_abi() {
+    // ① 恒定外力抵消重力：物体应几乎不动
+    call("world_create", R"({"gravity_x":0,"gravity_y":-9.81,"ground_enabled":false,"reset":true})");
+    call("world_add_body", R"({"shape":"circle","x":0,"y":50,"radius":0.5,"mass":1})");
+    const Value set1 = call("force_program_set",
+        R"({"rules":[{"target":"all","kind":"constant","fx":0,"fy":9.81}]})");
+    check(!set1["isError"].as_bool(), "设置常量力规则应成功");
+    for (int i = 0; i < 100; ++i) call("world_step", R"({"dt":0.01,"substeps":1})");
+    {
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(0);
+        check_near(b["y"].as_double(), 50.0, 0.6, "外力抵消重力后应基本悬停");
+        check_near(b["vy"].as_double(), 0.0, 0.2, "外力抵消重力后竖直速度应接近 0");
+    }
+
+    // ② 表达式：F = -k·x（简谐），初始 x=1、无重力
+    call("force_program_clear", "{}");
+    call("world_create", R"({"gravity_x":0,"gravity_y":0,"ground_enabled":false,"reset":true})");
+    call("world_add_body", R"({"shape":"circle","x":1,"y":0,"radius":0.5,"mass":1})");
+    const Value set2 = call("force_program_set",
+        R"({"rules":[{"target":"all","kind":"expr","ex":"-4*x-0.2*vx","ey":"0"}]})");
+    check(!set2["isError"].as_bool(), "设置表达式规则应成功");
+    for (int i = 0; i < 200; ++i) call("world_step", R"({"dt":0.005,"substeps":1})");
+    {
+        const Value st = call("world_state", "{}");
+        const Value& b = val(st)["bodies"].at(0);
+        check(std::fabs(b["x"].as_double()) < 1.0, "阻尼振荡的位移应小于初始位移");
+    }
+
+    // ③ 错误路径必须显式报错
+    {
+        const Value bad = call("force_program_set", R"({"rules":[{"kind":"expr","ex":"q+1"}]})");
+        check(bad["isError"].as_bool(), "未知变量的表达式必须报错");
+        const Value bad2 = call("force_program_set", R"({"rules":[{"kind":"nope"}]})");
+        check(bad2["isError"].as_bool(), "非法 kind 必须报错");
+        const Value bad3 = call("force_program_set", R"({"rules":"x"})");
+        check(bad3["isError"].as_bool(), "rules 非数组必须报错");
+    }
+
+    // ④ 回读
+    call("force_program_clear", "{}");
+    check(!call("force_program_get", "{}")["isError"].as_bool(), "回读应成功");
+    call("force_program_clear", "{}");
+}
+
 int main() {
+    test_force_program_abi();
     test_free_fall();
     test_energy_bounded();
     test_momentum_conserved();

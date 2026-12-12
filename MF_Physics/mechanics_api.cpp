@@ -26,6 +26,29 @@
 
 #include <string>
 
+// ── 外部力程序 ─────────────────────────────────────────────────────────────
+// 规则由 API 层持有，World 只执行（见 world.hpp 的 set_force_rules）。
+// 用 mutex 保护：动作调用与 step 可能在不同线程。
+static std::vector<mf::force::Rule>& force_rules() {
+    static std::vector<mf::force::Rule> rules;
+    // 首次取用即把规则容器绑定到世界。
+    // 容器地址不变，之后改内容立刻生效，不需要重复绑定。
+    //
+    // ⚠ lambda 里**必须直接捕获 rules**，不能调 force_rules()：
+    //    那会在静态初始化进行中重入本函数，卡死在编译器的初始化守卫上
+    //    （实测表现为构建/测试永久挂起，CPU 为 0）。
+    static const bool bound = [&] {
+        mf::world().set_force_rules(&rules);
+        return true;
+    }();
+    (void)bound;
+    return rules;
+}
+static std::mutex& force_mutex() {
+    static std::mutex m;
+    return m;
+}
+
 namespace {
 
 using mf::api::arg_error;
@@ -57,7 +80,7 @@ bool same(const char* a, const char* b) {
 }
 
 Value vec2_value(const Vec2& v) {
-    Value o = Value::make_object();
+    Value o = mf::json::Value::make_object();
     o.set("x", Value(v.x));
     o.set("y", Value(v.y));
     o.set("magnitude", Value(mf::length(v)));
@@ -67,7 +90,7 @@ Value vec2_value(const Vec2& v) {
 Value forces_value(const ForceReport& r) {
     Value arr = Value::make_array();
     for (const auto& f : r.items) {
-        Value o = Value::make_object();
+        Value o = mf::json::Value::make_object();
         o.set("name", Value(f.name));
         o.set("label", Value(f.label));
         o.set("fx", Value(f.value.x));
@@ -84,7 +107,7 @@ Value body_value(const Body& b, const World& w) {
     // 看不到弹簧与绳 —— 界面"看起来"少了一个力，实际是取数取窄了。
     const ForceReport fr = w.forces_of(b.id);
 
-    Value o = Value::make_object();
+    Value o = mf::json::Value::make_object();
     o.set("id", Value(static_cast<long long>(b.id)));
     o.set("x", Value(b.position.x));
     o.set("y", Value(b.position.y));
@@ -124,7 +147,7 @@ Value body_value(const Body& b, const World& w) {
 }
 
 Value world_header(const World& w) {
-    Value o = Value::make_object();
+    Value o = mf::json::Value::make_object();
     o.set("step", Value(w.step_index()));
     o.set("time", Value(w.time()));
     o.set("gravity", vec2_value(w.gravity));
@@ -811,6 +834,115 @@ void register_all() {
 
     /* ── 三维运动（core3d）：球 / 棱柱 / 地面 ─────────────────────────── */
 
+
+    mf::registry::register_function(
+        "force_program_set",
+        make_handler(
+            [](const Value& args) -> Value {
+                const Value* arr = args.has("rules") ? &args["rules"] : nullptr;
+                if (!arr || !arr->is_array()) {
+                    throw mf::api::arg_error("rules 必须是数组");
+                }
+                std::vector<mf::force::Rule> parsed;
+                if (arr->size() > static_cast<std::size_t>(mf::force::Limits::kMaxRules)) {
+                    throw mf::api::arg_error("规则过多（上限 64 条）");
+                }
+                int index = 0;
+                for (std::size_t ri = 0; ri < arr->size(); ++ri) {
+                    const Value& it = arr->at(ri);
+                    mf::force::Rule r;
+                    const std::string target = get_string_opt(it, "target", "all");
+                    if (target == "all") {
+                        r.target = mf::force::TargetKind::All;
+                    } else if (target == "shape") {
+                        r.target = mf::force::TargetKind::Shape;
+                        r.shape = static_cast<int>(get_double_opt(it, "shape", 0.0));
+                    } else if (target == "id") {
+                        r.target = mf::force::TargetKind::Id;
+                        r.body_id = static_cast<int>(get_double_opt(it, "id", 0.0));
+                    } else {
+                        throw mf::api::arg_error(
+                            "target 只能是 all / shape / id，实际是 " + target);
+                    }
+
+                    const std::string kind = get_string_opt(it, "kind", "constant");
+                    if (kind == "constant") {
+                        r.kind = mf::force::RuleKind::Constant;
+                        r.fx = get_double_opt(it, "fx", 0.0);
+                        r.fy = get_double_opt(it, "fy", 0.0);
+                    } else if (kind == "drag") {
+                        r.kind = mf::force::RuleKind::Drag;
+                        r.k = get_double_opt(it, "k", 0.0);
+                    } else if (kind == "expr") {
+                        r.kind = mf::force::RuleKind::Expr;
+                        const std::string ex = get_string_opt(it, "ex", "0");
+                        const std::string ey = get_string_opt(it, "ey", "0");
+                        std::string err;
+                        if (!r.ex.compile(ex, err)) {
+                            throw mf::api::arg_error(
+                                "规则 " + std::to_string(index) + " 的 ex 编译失败：" + err);
+                        }
+                        if (!r.ey.compile(ey, err)) {
+                            throw mf::api::arg_error(
+                                "规则 " + std::to_string(index) + " 的 ey 编译失败：" + err);
+                        }
+                    } else {
+                        throw mf::api::arg_error(
+                            "kind 只能是 constant / expr / drag，实际是 " + kind);
+                    }
+                    parsed.push_back(std::move(r));
+                    ++index;
+                }
+
+                {
+                    std::lock_guard<std::mutex> lock(force_mutex());
+                    force_rules() = std::move(parsed);
+                }
+                return Value(static_cast<long long>(index));
+            },
+            "{rules: [{target, id?, shape?, kind, fx?, fy?, k?, ex?, ey?}]}"));
+
+    mf::registry::register_function(
+        "force_program_clear",
+        make_handler(
+            [](const Value&) -> Value {
+                std::lock_guard<std::mutex> lock(force_mutex());
+                force_rules().clear();
+                return Value("已清空");
+            },
+            "{}"));
+
+    mf::registry::register_function(
+        "force_program_get",
+        make_handler(
+            [](const Value&) -> Value {
+                std::lock_guard<std::mutex> lock(force_mutex());
+                const auto& rules = force_rules();
+                Value out = mf::json::Value::make_array();
+                for (const auto& r : rules) {
+                    Value o = mf::json::Value::make_object();
+                    o.set("target", Value(r.target == mf::force::TargetKind::All    ? "all"
+                                        : r.target == mf::force::TargetKind::Shape ? "shape"
+                                                                                   : "id"));
+                    o.set("kind", Value(r.kind == mf::force::RuleKind::Constant ? "constant"
+                                    : r.kind == mf::force::RuleKind::Drag   ? "drag"
+                                                                            : "expr"));
+                    if (r.target == mf::force::TargetKind::Id) o.set("id", Value(r.body_id));
+                    if (r.target == mf::force::TargetKind::Shape) o.set("shape", Value(r.shape));
+                    if (r.kind == mf::force::RuleKind::Constant) {
+                        o.set("fx", Value(r.fx));
+                        o.set("fy", Value(r.fy));
+                    } else if (r.kind == mf::force::RuleKind::Drag) {
+                        o.set("k", Value(r.k));
+                    } else {
+                        o.set("ex", Value(r.ex.source()));
+                        o.set("ey", Value(r.ey.source()));
+                    }
+                    out.push_back(std::move(o));
+                }
+                return out;
+            },
+            "{}"));
     mf::registry::register_function(
         "world3d_create",
         make_handler(
