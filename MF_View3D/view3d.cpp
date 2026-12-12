@@ -114,10 +114,55 @@ static bool g_running = true;
 // ImGui 的 Win32 后端需要这个声明（官方示例的做法）
 extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND, UINT, WPARAM, LPARAM);
 
+static bool create_device(HWND hwnd, int w, int h);
+
+/// 按客户区实际像素尺寸重建交换链缓冲与 RT/深度。
+///
+/// 为什么必须做：高 DPI 下窗口的**逻辑尺寸**与**像素尺寸**不同（125% 时差 1.25 倍）。
+/// 交换链按逻辑尺寸建、窗口按像素显示，画面就会被拉伸变糊；
+/// 而且用户拖大窗口时更要重建，否则内容永远停在初始尺寸。
+static void resize_targets(int w, int h) {
+    if (!g_swap || w <= 0 || h <= 0) return;
+    g_context->OMSetRenderTargets(0, nullptr, nullptr);
+    if (g_rtv) {
+        g_rtv->Release();
+        g_rtv = nullptr;
+    }
+    if (g_dsv) {
+        g_dsv->Release();
+        g_dsv = nullptr;
+    }
+    if (g_depth_tex) {
+        g_depth_tex->Release();
+        g_depth_tex = nullptr;
+    }
+    if (FAILED(g_swap->ResizeBuffers(0, static_cast<UINT>(w), static_cast<UINT>(h),
+                                     DXGI_FORMAT_UNKNOWN, 0))) {
+        return;
+    }
+    ID3D11Texture2D* back = nullptr;
+    if (SUCCEEDED(g_swap->GetBuffer(0, IID_PPV_ARGS(&back)))) {
+        g_device->CreateRenderTargetView(back, nullptr, &g_rtv);
+        back->Release();
+    }
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = static_cast<UINT>(w);
+    td.Height = static_cast<UINT>(h);
+    td.MipLevels = 1;
+    td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+    td.SampleDesc.Count = 1;
+    td.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    g_device->CreateTexture2D(&td, nullptr, &g_depth_tex);
+    g_device->CreateDepthStencilView(g_depth_tex, nullptr, &g_dsv);
+}
+
 static LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     if (ImGui_ImplWin32_WndProcHandler(hwnd, msg, wp, lp)) return 1;
     switch (msg) {
         case WM_SIZE:
+            // 拖大/拖小窗口时重建缓冲，否则画面会被拉伸（高 DPI 下尤其明显）
+            resize_targets(LOWORD(lp), HIWORD(lp));
             return 0;
         case WM_DESTROY:
             g_running = false;
@@ -310,6 +355,11 @@ int main() {
 
     const int kW = 1120;
     const int kH = 780;
+    // 高 DPI：先声明进程为 per-monitor aware。
+    // 不声明的话 Windows 会把整个窗口位图拉伸，文字和线条都变糊 ——
+    // 这跟"字体大小"是两件不同的事，光调字号解决不了。
+    SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+
     HWND hwnd = CreateWindowExW(0, wc.lpszClassName, L"MF-Physics — 三维运动",
                                 WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT, kW, kH,
                                 nullptr, nullptr, wc.hInstance, nullptr);
@@ -318,14 +368,26 @@ int main() {
         return 1;
     }
 
-    if (!create_device(hwnd, kW, kH)) {
+    // 交换链按**客户区实际像素**建，而不是按逻辑尺寸 kW/kH。
+    // 125% 缩放下两者差 1.25 倍，用逻辑尺寸建会导致画面被拉伸。
+    RECT client = {};
+    GetClientRect(hwnd, &client);
+    const int px_w = client.right - client.left;
+    const int px_h = client.bottom - client.top;
+
+    if (!create_device(hwnd, px_w, px_h)) {
         std::printf("D3D11 设备创建失败\n");
         DestroyWindow(hwnd);
         UnregisterClassW(wc.lpszClassName, wc.hInstance);
         return 2;
     }
 
-    if (!scene_init(kW, kH)) { std::printf("view3d: 场景初始化失败\n"); }
+    if (!scene_init(px_w, px_h)) { std::printf("view3d: 场景初始化失败\n"); }
+
+    // DPI 缩放系数：字体与控件尺寸都要乘它
+    const int dpi = GetDpiForWindow(hwnd);
+    const float ui_scale = static_cast<float>(dpi > 0 ? dpi : 96) / 96.0f;
+    const float side_w = 170.0f * ui_scale;  // 侧边栏宽度也随 DPI 放大
     const bool engine_ok = engine_load();
     std::printf("view3d: 引擎 %s\n", engine_ok ? "已加载" : "未加载（画面将是空的）");
     int body_count = 0;
@@ -345,6 +407,8 @@ int main() {
     // 必须加载一个含 CJK 的系统字体，并给出中文字形范围。
     {
         ImGuiIO& io = ImGui::GetIO();
+        // 字号按 DPI 缩放：125% 下还写死 18px 的话，界面会明显偏小、发虚
+        const float font_size = 18.0f * ui_scale;
         const char* kFonts[] = {
             "C:\\Windows\\Fonts\\msyh.ttc",    // 微软雅黑（Win7+）
             "C:\\Windows\\Fonts\\msyhl.ttc",
@@ -352,14 +416,16 @@ int main() {
             "C:\\Windows\\Fonts\\simsun.ttc",  // 宋体
         };
         for (const char* path : kFonts) {
-            if (io.Fonts->AddFontFromFileTTF(path, 18.0f, nullptr,
+            if (io.Fonts->AddFontFromFileTTF(path, font_size, nullptr,
                                              io.Fonts->GetGlyphRangesChineseFull()) != nullptr) {
-                std::printf("view3d: 字体已加载 %s\n", path);
+                std::printf("view3d: 字体已加载 %s（%.0fpx）\n", path, font_size);
                 break;
             }
         }
         // 全都失败时仍是默认字体（中文会显示为 ?），至少不会崩
     }
+    // 控件内边距、行高等也按同一系数放大，否则高 DPI 下按钮会挤在一起
+    ImGui::GetStyle().ScaleAllSizes(ui_scale);
     ImGui_ImplWin32_Init(hwnd);
     ImGui_ImplDX11_Init(g_device, g_context);
 
@@ -382,7 +448,7 @@ int main() {
 
         // 左侧栏
         ImGui::SetNextWindowPos(ImVec2(0, 0));
-        ImGui::SetNextWindowSize(ImVec2(170, static_cast<float>(kH)));
+        ImGui::SetNextWindowSize(ImVec2(side_w, static_cast<float>(px_h)));
         ImGui::Begin("##side", nullptr,
                      ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize |
                          ImGuiWindowFlags_NoMove | ImGuiWindowFlags_NoCollapse);
@@ -420,13 +486,14 @@ int main() {
         }
         ImGui::Separator();
         ImGui::Text("%d 个物体", body_count);
+        ImGui::Text("%.0f FPS", ImGui::GetIO().Framerate);
         if (!engine_ok) ImGui::TextColored(ImVec4(1, 0.4f, 0.4f, 1), "引擎未加载");
         ImGui::End();
 
         // ── 相机交互：鼠标在视口区域（侧边栏右侧）拖动 ──
         {
             const ImGuiIO& io = ImGui::GetIO();
-            const bool over_view = io.MousePos.x > 170.0f;
+            const bool over_view = io.MousePos.x > side_w;
             if (over_view) {
                 if (ImGui::IsMouseDragging(ImGuiMouseButton_Left)) {
                     g_cam.yaw += io.MouseDelta.x * 0.006f;
@@ -463,7 +530,7 @@ int main() {
             XMFLOAT4X4 v;
             XMFLOAT4X4 p;
             XMStoreFloat4x4(&v, XMMatrixLookAtLH(eye, target, XMVectorSet(0, 1, 0, 0)));
-            const float aspect = static_cast<float>(kW - 170) / static_cast<float>(kH);
+            const float aspect = (static_cast<float>(px_w) - side_w) / static_cast<float>(px_h);
             XMStoreFloat4x4(&p, XMMatrixPerspectiveFovLH(g_cam.fov, aspect, 0.1f, 500.0f));
             std::memcpy(cb.view, &v.m[0][0], sizeof(cb.view));
             std::memcpy(cb.proj, &p.m[0][0], sizeof(cb.proj));
@@ -558,9 +625,9 @@ int main() {
 
             if ((cube_n > 0 || sph_n > 0) && ensure_inst(static_cast<UINT>(cube_n > sph_n ? cube_n : sph_n))) {
                 D3D11_VIEWPORT vp = {};
-                vp.TopLeftX = 170.0f;
-                vp.Width = static_cast<float>(kW - 170);
-                vp.Height = static_cast<float>(kH);
+                vp.TopLeftX = side_w;
+                vp.Width = static_cast<float>(px_w) - side_w;
+                vp.Height = static_cast<float>(px_h);
                 vp.MaxDepth = 1.0f;
                 g_context->RSSetViewports(1, &vp);
                 g_context->IASetInputLayout(g_layout);
