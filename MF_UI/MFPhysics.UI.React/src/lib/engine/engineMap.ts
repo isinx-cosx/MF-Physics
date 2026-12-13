@@ -41,7 +41,17 @@ export type ModeSpec = {
   requires: string[];
 };
 
-export const MODE_GROUPS = ["经典力学", "世界控制", "引擎诊断"] as const;
+/**
+ * 侧栏分组。
+ *
+ * 「世界控制」**不在**这里：它是一组引擎动作的直连入口（单步推进 /
+ * 读取状态 / 世界配置 / 重置世界），属于**二维工作页**的工具条，
+ * 不是导航。放进侧栏会让人以为点了会"切页面"，实际是切参数表单。
+ */
+export const MODE_GROUPS = ["经典力学", "引擎诊断"] as const;
+
+/** 不进侧栏、但仍是 action 的分组（由工作页自己渲染）。 */
+export const WORKPAGE_GROUPS = ["世界控制"] as const;
 
 /**
  * 学科 → 子功能（维度）的分层。

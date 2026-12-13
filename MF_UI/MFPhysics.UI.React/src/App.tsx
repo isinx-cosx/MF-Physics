@@ -760,6 +760,25 @@ export default function App() {
           </button>
         </div>
 
+        {/* 世界控制：引擎动作的直连入口。
+            放在工作页而不是侧栏 —— 侧栏是导航（切维度/切模板），
+            这些是"对当前世界做一件事"，语义不同。 */}
+        {dimensionId !== "space3d" && (
+          <div className="world-ctl">
+            {modesOf("世界控制").map((m) => (
+              <button
+                key={m.id}
+                type="button"
+                className={`btn${m.id === selectedModeId ? " is-active" : ""}`}
+                title={m.desc}
+                disabled={!modeReady(status, m)}
+                onClick={() => setSelectedModeId(m.id)}
+              >
+                {m.label}
+              </button>
+            ))}
+          </div>
+        )}
         {mode.args.length > 0 && (
           <div className="arg-row">
             {mode.args.map((a) => (
