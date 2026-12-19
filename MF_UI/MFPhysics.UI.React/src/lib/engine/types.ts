@@ -50,6 +50,9 @@ export type BodySnapshot = {
   /** 滚动阻力系数（只有圆形有意义）。 */
   rollingResistance?: number;
   shape?: string;
+  /** 圆形内轨的弧段（弧度）：起点 + 扫过角度。前端据此画"入口/出口"开口。 */
+  arcStart?: number;
+  arcSweep?: number;
   /** 三角形的三个**局部**顶点（引擎给，前端照抄绘制，不自己推公式）。 */
   vertices?: Array<{ x: number; y: number }>;
   radius?: number;
@@ -252,6 +255,8 @@ export function asWorldSnapshot(v: unknown): WorldSnapshot {
       radius: optNum(raw, "radius"),
       halfW: optNum(raw, "halfW"),
       halfH: optNum(raw, "halfH"),
+      arcStart: optNum(raw, "arcStart"),
+      arcSweep: optNum(raw, "arcSweep"),
       kind:
         raw.kind === "static" || raw.kind === "kinematic" || raw.kind === "dynamic"
           ? raw.kind

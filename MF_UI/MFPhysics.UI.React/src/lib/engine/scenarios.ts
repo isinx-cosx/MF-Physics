@@ -789,179 +789,198 @@ const SCENARIOS: Record<
     return null;
   },
 
-  /**
-   * 综合题（按题目顺序）：斜面静止释放 → 圆形内轨（真实物体）→ 最高点断开/整圈
-   * → 木块 + 长木板（第 3 问，放在右侧，与左侧演示互不干扰）。
-   *
-   * 与早先版本的区别：
-   *   · 斜面不再是"能量折算成初速度"，而是真实三角形斜面：小球从 t=0 静止释放，
-   *     由引擎逐帧积分 —— 摩擦力 μ3 也是在斜面上真实做的功（第 4 问）。
-   *   · 圆轨道是**真实物体**「圆形内轨」（shape: circle_track）：球只从内侧接触，
-   *     法向力只能指向圆心；支持力不足时球自然脱轨（内轨模型）。
-   *   · "最高点断开"用弧段实现：轨道只保留 下半圈→右侧→最高点 这一段
-   *     （arc_start_deg=-90, arc_deg=180），球到顶后水平飞出做平抛。
-   *   · 木块+木板（第 3 问）：木块以 v0=√(2gh(1−μ3cotθ)) 的速度滑上木板。
-   */
-  problem_combo(log, args) {
-    const r = Math.min(Math.max(Number(args["r"] ?? 1.0), 0.2), 20);
-    const h = Math.max(0, Number(args["h"] ?? 2.5 * r));
-    const thetaDeg = Math.min(Math.max(Number(args["theta_deg"] ?? 30), 5), 80);
-    const mu3 = Math.max(0, Math.min(0.95, Number(args["mu3"] ?? 0)));
-    const trackFriction = Boolean(args["track_friction"]);
-    const breakTop = Boolean(args["break_top"]);
-    const M = Math.min(Math.max(Number(args["M"] ?? 3), 0.01), 1000);
-    const mu1 = Math.min(Math.max(Number(args["mu1"] ?? 0.4), 0), 5);
-    const mu2 = Math.min(Math.max(Number(args["mu2"] ?? 0.05), 0.001), 5);
-    const g = 9.81;
-    const th = (thetaDeg * Math.PI) / 180;
-    const m = 1;
-    const R = 0.05;              // 小球半径（很小，近似质点）
-    const yb = R + 0.05;         // 圆轨道最低点处球心高度（离地 5 cm，避免与地面接触）
-
-    const err = begin(log, {
-      gravity_x: 0,
-      gravity_y: -g,
-      ground_enabled: true,
-      ground_y: 0,
-      ground_friction: 0,
-      ground_restitution: 0,
+  // ══════════════════════════════════════════════════════════════════════
+  // 斜面 + 竖直圆轨道题（内轨模型）：按小问拆成独立模型
+  //
+  //   q1_loop_min_h     第(1)问：斜面光滑、圆轨道光滑 → 求最小高度 h_min
+  //   q2_break_top      第(2)问：最高点断开 → 水平飞出、平抛落地
+  //   q4_incline_fric   第(4)问：斜面有摩擦 μ3（μ3<tanθ），圆轨道光滑
+  //   q5_both_fric      第(5)问：斜面与圆轨道都有摩擦 μ3（附加题）
+  //   （第(3)问 木块+长木板 由模板「木块+长木板（摩擦生热）」单独给出）
+  // ══════════════════════════════════════════════════════════════════════
+  q1_loop_min_h(log, args) {
+    return buildLoop(log, {
+      r: Number(args["r"] ?? 1.0),
+      h: Number(args["h"] ?? 2.5),
+      thetaDeg: Number(args["theta_deg"] ?? 30),
+      inclineMu: 0,
+      trackMu: 0,
+      breakTop: false,
     });
-    if (err) return err;
-
-    const cy = yb + r;                                                  // 圆心高度（球心轨迹半径 = r）
-    const pEntry = { x: r * Math.sin(th), y: yb + r * (1 - Math.cos(th)) }; // 切向进入点（球心）
-    if (h <= r * (1 - Math.cos(th)) + 1e-9) {
-      return `h=${h} 太小：斜面与圆轨道的切点已高于释放点（需 h > r(1−cosθ)=${(r * (1 - Math.cos(th))).toFixed(3)}）`;
-    }
-
-    // ── 斜面（真实三角形，旋转 2θ 使斜面向下指向圆轨道）──────────────────
-    const sAlong = (h - r * (1 - Math.cos(th))) / Math.sin(th);   // 释放点沿斜面到切点的距离
-    const fQ = { x: pEntry.x + sAlong * Math.cos(th), y: yb + h }; // 释放时球心
-    const F = { x: pEntry.x + R * Math.sin(th), y: pEntry.y - R * Math.cos(th) };
-    const xg = F.x - F.y / Math.tan(th);        // 斜面与地面交点（低端）
-    const need = fQ.x + R * Math.sin(th) - xg;  // 斜面需要的水平跨度
-    const w = Math.max(6, need + 1.5);
-    const hT = w * Math.tan(th);
-    const tri = engineCall("world_add_body", {
-      shape: "triangle",
-      x: xg + w / 2,
-      y: hT / 2,
-      width: w,
-      height: hT,
-      angle: 2 * th,
-      static: true,
-      material: "stone",
+  },
+  q2_break_top(log, args) {
+    return buildLoop(log, {
+      r: Number(args["r"] ?? 1.0),
+      h: Number(args["h"] ?? 2.5),
+      thetaDeg: Number(args["theta_deg"] ?? 30),
+      inclineMu: 0,
+      trackMu: 0,
+      breakTop: true,
     });
-    if (tri.isError) return errorText(tri);
-    log.push(`斜面：倾角 θ=${thetaDeg}°，三角形（宽 ${w.toFixed(1)} m）；小球在斜面上高 h=${h} m 处静止释放`);
-
-    // ── 圆轨道（真实物体「圆形内轨」）──────────────────────────────────
-    const trackArgs: Record<string, unknown> = {
-      shape: "circle_track",
-      x: 0,
-      y: cy,
-      radius: r + R,             // 球心轨迹半径 = (r+R) − R = r
-      material: "stone",
-      friction_static: trackFriction ? mu3 : 0,
-      friction_kinetic: trackFriction ? mu3 : 0,
-      restitution: 0,
-    };
-    if (breakTop) {
-      // 球从切点（角度 θ−90°）出发，在镜像斜面的布局里沿**顺时针**（角度减小）经最低点、左侧到最高点。
-      // 弧段按"从 arc_start 起角度递增"约定：起点 = (θ−90) − (180+θ) = −270°，扫过 180+θ。
-      trackArgs.arc_start_deg = -270;
-      trackArgs.arc_deg = 180 + thetaDeg;
-    }
-    const tr = engineCall("world_add_body", trackArgs);
-    if (tr.isError) return errorText(tr);
-    log.push(
-      breakTop
-        ? `圆形内轨：r=${r} m，圆心 (0, ${cy.toFixed(2)})，弧段 下半圈→最高点（最高处断开）`
-        : `圆形内轨：r=${r} m，圆心 (0, ${cy.toFixed(2)})，整圈`,
-    );
-
-    // ── 小球：静止释放 ───────────────────────────────────────────────────
-    const ball = engineCall("world_add_body", {
-      shape: "circle",
-      x: fQ.x,
-      y: fQ.y,
-      radius: R,
-      mass: m,
-      material: "steel",
-      friction_static: mu3,
-      friction_kinetic: mu3,
-      restitution: 0,
-      linear_damping: 0,
-      vx: 0,
-      vy: 0,
+  },
+  q4_incline_fric(log, args) {
+    return buildLoop(log, {
+      r: Number(args["r"] ?? 1.0),
+      h: Number(args["h"] ?? 2.5),
+      thetaDeg: Number(args["theta_deg"] ?? 30),
+      inclineMu: Number(args["mu3"] ?? 0.1),
+      trackMu: 0,
+      breakTop: false,
     });
-    if (ball.isError) return errorText(ball);
-    log.push(`小球 m=${m} kg：从斜面上静止释放${mu3 > 0 ? `（斜面摩擦 μ3=${mu3}）` : "（斜面光滑）"}`);
-
-    // ── 第 3 问：木块 + 长木板（放右侧，与左侧演示不干扰）──────────────────
-    const v0sq = 2 * g * h * (mu3 > 0 ? 1 - mu3 / Math.tan(th) : 1);
-    const v0 = Math.sqrt(Math.max(0, v0sq));
-    const bxC = 13.0;
-    const bh = 0.1;
-    const board = engineCall("world_add_body", {
-      shape: "box",
-      x: bxC,
-      y: bh,
-      width: 9,
-      height: 2 * bh,
-      mass: M,
-      friction_static: mu2,
-      friction_kinetic: mu2,
-      restitution: 0,
-      linear_damping: 0,
+  },
+  q5_both_fric(log, args) {
+    const mu3 = Number(args["mu3"] ?? 0.1);
+    return buildLoop(log, {
+      r: Number(args["r"] ?? 1.0),
+      h: Number(args["h"] ?? 2.5),
+      thetaDeg: Number(args["theta_deg"] ?? 30),
+      inclineMu: mu3,
+      trackMu: mu3,
+      breakTop: false,
     });
-    if (board.isError) return errorText(board);
-    const half = 0.15;
-    const block = engineCall("world_add_body", {
-      shape: "box",
-      x: bxC - 4.0,
-      y: 2 * bh + half,
-      width: 2 * half,
-      height: 2 * half,
-      mass: m,
-      friction_static: (mu1 * mu1) / mu2,
-      friction_kinetic: (mu1 * mu1) / mu2,
-      restitution: 0,
-      linear_damping: 0,
-      vx: v0,
-      vy: 0,
-    });
-    if (block.isError) return errorText(block);
-    const drive = mu1 * m * g;
-    const resist = mu2 * (m + M) * g;
-    if (drive <= resist) {
-      log.push(`[第3问] 木板不动：Q=½mv0²=${(0.5 * m * v0 * v0).toFixed(3)} J（v0=${v0.toFixed(3)}）`);
-    } else {
-      const a1 = mu1 * g;
-      const a2 = (drive - resist) / M;
-      const t = v0 / (a1 + a2);
-      const q = 0.5 * m * v0 * v0 * (a1 / (a1 + a2));
-      log.push(
-        `[第3问] 木块以 v0=${v0.toFixed(3)} m/s 滑上木板：a1=${a1.toFixed(3)}，a2=${a2.toFixed(3)}，` +
-          `共速 t=${t.toFixed(3)} s，理论 Q=μ1mg·s_rel=${q.toFixed(3)} J`,
-      );
-    }
-
-    // ── 理论对照 ─────────────────────────────────────────────────────────
-    const eff = mu3 > 0 ? 1 - mu3 / Math.tan(th) : 1;
-    const hmin = (2.5 * r) / eff;
-    log.push(`理论：光滑圆轨道临界 h_min = 5r/2 = ${(2.5 * r).toFixed(3)} m；含斜面摩擦 h_min = ${hmin.toFixed(3)} m`);
-    log.push(
-      h >= hmin
-        ? "当前 h ≥ h_min：小球应能走完圆轨道（→ 最高点）"
-        : "当前 h < h_min：小球应在到达最高点前脱离轨道（内轨支持力不足）",
-    );
-    if (breakTop) {
-      log.push("最高处断开：小球到顶后以水平速度 v_top=√(2g(h−2r)) 飞出做平抛（落地 Ek=mgh）");
-    }
-    return null;
   },
 };
+
+/**
+ * 「斜面 + 圆形内轨」的公共搭建（按题目）：真实三角形斜面、真实物体「圆形内轨」、
+ * 小球在斜面上高 h 处**静止释放**。
+ *
+ * 内轨**有入口和出口**（弧段）：
+ *   · 入口 = 斜面的切点（球心轨迹的角度 θ−90°）；
+ *   · 球从入口进入后沿**顺时针**（角度减小）绕行；
+ *   · 整圈题：弧段从出口（入口回退 360−gap 度）扫到入口 —— 走过一圈后从出口离开；
+ *   · 最高点断开题：弧段只到最高点就结束（出口=最高点），球到顶后水平飞出。
+ *
+ * 角度约定与引擎一致：弧段是 [arc_start, arc_start + arc_sweep]（从 +x 逆时针起算）。
+ */
+function buildLoop(
+  log: string[],
+  opts: {
+    r: number;
+    h: number;
+    thetaDeg: number;
+    inclineMu: number;
+    trackMu: number;
+    breakTop: boolean;
+  },
+): string | null {
+  const r = Math.min(Math.max(opts.r, 0.2), 20);
+  const h = Math.max(0, opts.h);
+  const thetaDeg = Math.min(Math.max(opts.thetaDeg, 5), 80);
+  const inclineMu = Math.max(0, Math.min(0.95, opts.inclineMu));
+  const trackMu = Math.max(0, Math.min(0.95, opts.trackMu));
+  const g = 9.81;
+  const th = (thetaDeg * Math.PI) / 180;
+  const m = 1;
+  const R = 0.05;
+  const yb = R + 0.05;
+  const cy = yb + r;
+  const pEntry = { x: r * Math.sin(th), y: yb + r * (1 - Math.cos(th)) };
+  if (h <= r * (1 - Math.cos(th)) + 1e-9) {
+    return `h=${h} 太小：斜面与圆轨道的切点已高于释放点（需 h > r(1−cosθ)=${(r * (1 - Math.cos(th))).toFixed(3)}）`;
+  }
+  const err = begin(log, {
+    gravity_x: 0,
+    gravity_y: -g,
+    ground_enabled: true,
+    ground_y: 0,
+    ground_friction: 0,
+    ground_restitution: 0,
+  });
+  if (err) return err;
+
+  // 斜面：三角形旋转 2θ 使斜面向下指向圆轨道（镜像后的朝向）
+  const sAlong = (h - r * (1 - Math.cos(th))) / Math.sin(th);
+  const fQ = { x: pEntry.x + sAlong * Math.cos(th), y: yb + h };
+  const F = { x: pEntry.x + R * Math.sin(th), y: pEntry.y - R * Math.cos(th) };
+  const xg = F.x - F.y / Math.tan(th);
+  const need = fQ.x + R * Math.sin(th) - xg;
+  const w = Math.max(6, need + 1.5);
+  const hT = w * Math.tan(th);
+  const tri = engineCall("world_add_body", {
+    shape: "triangle",
+    x: xg + w / 2,
+    y: hT / 2,
+    width: w,
+    height: hT,
+    angle: 2 * th,
+    static: true,
+    material: "stone",
+  });
+  if (tri.isError) return errorText(tri);
+
+  // 内轨弧段：入口在切点（角度 θ−90°，球顺时针行进），由此决定出口
+  const entryDeg = thetaDeg - 90;
+  const gapDeg = 8;
+  let arcStartDeg: number;
+  let arcDeg: number;
+  if (opts.breakTop) {
+    arcStartDeg = entryDeg - (180 + thetaDeg); // = −270°
+    arcDeg = 180 + thetaDeg;                    // 入口 → 最高点
+  } else {
+    arcStartDeg = entryDeg - (360 - gapDeg);    // 出口
+    arcDeg = 360 - gapDeg;                      // 出口 → 入口 → 整圈 → 出口
+  }
+  const tr = engineCall("world_add_body", {
+    shape: "circle_track",
+    x: 0,
+    y: cy,
+    radius: r + R,
+    material: "stone",
+    friction_static: trackMu,
+    friction_kinetic: trackMu,
+    restitution: 0,
+    arc_start_deg: arcStartDeg,
+    arc_deg: arcDeg,
+  });
+  if (tr.isError) return errorText(tr);
+
+  const ball = engineCall("world_add_body", {
+    shape: "circle",
+    x: fQ.x,
+    y: fQ.y,
+    radius: R,
+    mass: m,
+    material: "steel",
+    friction_static: inclineMu,
+    friction_kinetic: inclineMu,
+    restitution: 0,
+    linear_damping: 0,
+    vx: 0,
+    vy: 0,
+  });
+  if (ball.isError) return errorText(ball);
+
+  log.push(`斜面：θ=${thetaDeg}°，小球在斜面上高 h=${h} m 处**静止释放**（逐帧积分）`);
+  log.push(
+    `圆形内轨：r=${r} m，圆心 (0, ${cy.toFixed(2)})，入口 ${entryDeg.toFixed(1)}°` +
+      (opts.breakTop
+        ? `，出口=最高点（弧段 ${arcDeg.toFixed(1)}°）`
+        : `，绕一整圈后从出口离开（弧段 ${arcDeg.toFixed(1)}°）`),
+  );
+  log.push(
+    `摩擦：斜面 ${inclineMu > 0 ? `μ3=${inclineMu}（作用于小球）` : "光滑"}；` +
+      `轨道 ${trackMu > 0 ? `μ3=${trackMu}（作用于轨道物体）` : "光滑"}`,
+  );
+  const eff = inclineMu > 0 ? 1 - inclineMu / Math.tan(th) : 1;
+  if (eff <= 0) {
+    log.push(`μ3=${inclineMu} ≥ tanθ=${Math.tan(th).toFixed(3)}：小球在斜面上不会下滑`);
+  }
+  const hmin = (2.5 * r) / eff;
+  log.push(`理论：光滑圆轨道临界 h_min = 5r/2 = ${(2.5 * r).toFixed(3)} m；含斜面摩擦 h_min = ${hmin.toFixed(3)} m`);
+  if (opts.breakTop) {
+    log.push("最高点断开：小球到顶后以 v_top=√(2g(h−2r)) 水平飞出做平抛（落地 Ek=mgh，vx:vy 见第 2 问）");
+  } else if (trackMu > 0) {
+    log.push("斜面与轨道均有摩擦（第 5 问，附加题）：无简单解析式，以逐帧数值结果为准");
+  } else {
+    log.push(
+      h >= hmin
+        ? "当前 h ≥ h_min：小球应能走完圆轨道"
+        : "当前 h < h_min：小球应在到达最高点前脱离轨道（内轨支持力不足）",
+    );
+  }
+  return null;
+}
 
 export function hasScenario(id: string): boolean {
   return Object.prototype.hasOwnProperty.call(SCENARIOS, id);

@@ -234,33 +234,87 @@ export const MODES: ModeSpec[] = [
     ],
   },
   {
-    id: "scn_problem_combo",
-    label: "斜面+竖直圆轨道+木板（综合题）",
+    id: "scn_q1_loop",
+    label: "第1问 · 最小高度（光滑圆轨道）",
     group: "经典力学",
     desc:
-      "按题目顺序：真实斜面静止释放 → 圆形内轨（内轨模型）→ 可设最高点断开平抛；" +
-      "另有木块+长木板（第3问）。参数 r/h/θ/μ3/轨道摩擦/断开/M/μ1/μ2。",
+      "斜面倾斜角 θ，小球从高 h 处静止释放，经光滑斜面进入圆形内轨（有入口/出口）。" +
+      "临界 h_min = 5r/2（h 从轨道最低点量起）。",
     kind: "scenario",
-    scenario: "problem_combo",
+    scenario: "q1_loop_min_h",
     args: [
       { key: "r", kind: "number", def: 1.0, label: "圆轨道半径 r (m)" },
       { key: "h", kind: "number", def: 2.5, label: "释放高度 h (m)" },
       { key: "theta_deg", kind: "number", def: 30, label: "斜面倾角 θ (°)" },
-      { key: "mu3", kind: "number", def: 0, label: "摩擦系数 μ3" },
-      { key: "track_friction", kind: "bool", def: false, label: "轨道也有摩擦" },
-      { key: "break_top", kind: "bool", def: false, label: "最高点断开（第2问）" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
+  {
+    id: "scn_q2_break",
+    label: "第2问 · 最高点断开（平抛）",
+    group: "经典力学",
+    desc:
+      "轨道在最高点断开：小球到顶后以水平速度 v_top 飞出做平抛（h=5r/2 时 vx:vy=1:2）。",
+    kind: "scenario",
+    scenario: "q2_break_top",
+    args: [
+      { key: "r", kind: "number", def: 1.0, label: "圆轨道半径 r (m)" },
+      { key: "h", kind: "number", def: 2.5, label: "释放高度 h (m)" },
+      { key: "theta_deg", kind: "number", def: 30, label: "斜面倾角 θ (°)" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
+  {
+    id: "scn_q3_board",
+    label: "第3问 · 木块滑上木板（摩擦生热）",
+    group: "经典力学",
+    desc:
+      "木块以 v0 滑上不固定的长木板：木板-地面 μ2、木块-木板 μ1（μ1>μ2）；" +
+      "Q=μ1·m·g·s_rel。",
+    kind: "scenario",
+    scenario: "board_block",
+    args: [
+      { key: "v0", kind: "number", def: 7.0, label: "木块进入木板速度 (m/s)" },
+      { key: "m", kind: "number", def: 1.0, label: "木块质量 m (kg)" },
       { key: "M", kind: "number", def: 3.0, label: "木板质量 M (kg)" },
       { key: "mu1", kind: "number", def: 0.4, label: "木块-木板 μ1" },
       { key: "mu2", kind: "number", def: 0.05, label: "木板-地面 μ2" },
     ],
-    requires: [
-      "world_create",
-      "world_reset",
-      "world_add_body",
-      "world_add_constraint",
-    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
   },
-
+  {
+    id: "scn_q4_incline",
+    label: "第4问 · 斜面有摩擦",
+    group: "经典力学",
+    desc:
+      "斜面有动摩擦 μ3（μ3<tanθ），圆轨道光滑。真实逐帧积分：" +
+      "斜面上摩擦做功是真实算出来的，不再是能量折算。",
+    kind: "scenario",
+    scenario: "q4_incline_fric",
+    args: [
+      { key: "r", kind: "number", def: 1.0, label: "圆轨道半径 r (m)" },
+      { key: "h", kind: "number", def: 2.5, label: "释放高度 h (m)" },
+      { key: "theta_deg", kind: "number", def: 30, label: "斜面倾角 θ (°)" },
+      { key: "mu3", kind: "number", def: 0.1, label: "斜面/轨道摩擦 μ3" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
+  {
+    id: "scn_q5_both",
+    label: "第5问 · 斜面与轨道都有摩擦",
+    group: "经典力学",
+    desc:
+      "附加题：斜面与圆形内轨都有摩擦 μ3（轨道物体的 μs/μk=μ3，球与轨道间有滚动摩擦）。",
+    kind: "scenario",
+    scenario: "q5_both_fric",
+    args: [
+      { key: "r", kind: "number", def: 1.0, label: "圆轨道半径 r (m)" },
+      { key: "h", kind: "number", def: 2.5, label: "释放高度 h (m)" },
+      { key: "theta_deg", kind: "number", def: 30, label: "斜面倾角 θ (°)" },
+      { key: "mu3", kind: "number", def: 0.1, label: "斜面/轨道摩擦 μ3" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
   // ── 世界控制 ───────────────────────────────────────────────────────────
   {
     id: "world_step",

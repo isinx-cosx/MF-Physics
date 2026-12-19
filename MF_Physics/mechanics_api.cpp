@@ -133,6 +133,9 @@ Value body_value(const Body& b, const World& w) {
     o.set("radius", Value(b.shape.radius));
     o.set("halfW", Value(b.shape.half_w));
     o.set("halfH", Value(b.shape.half_h));
+    // 圆形内轨的弧段（世界坐标，从 +x 逆时针起算）：前端据此画出"有入口和出口"的圆环
+    o.set("arcStart", Value(b.shape.arc_start));
+    o.set("arcSweep", Value(b.shape.arc_sweep));
 
     // 三角形把三个**局部**顶点一并给出，前端据此绘制（形状定义只有一个真源）
     if (b.shape.kind == ShapeKind::Triangle) {
