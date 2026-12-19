@@ -18,16 +18,24 @@
 
 namespace mf {
 
-enum class ShapeKind { Circle = 0, Box = 1, Triangle = 2 };
+// CircleTrack（圆形内轨）：静止的圆环内壁。
+// 与 Circle 的区别：圆是**实心**的，球在它外面会被顶开；内轨的**内侧**才能接触，
+// 球在外侧不受力 —— 这正是"小球在竖直圆轨道内侧运动"的模型。
+enum class ShapeKind { Circle = 0, Box = 1, Triangle = 2, CircleTrack = 3 };
 enum class BodyKind { Dynamic = 0, Static = 1, Kinematic = 2 };
 
 /** 形状。只放几何，不带材质。 */
 struct Shape {
     ShapeKind kind = ShapeKind::Circle;
 
-    double radius = 0.5;   ///< Circle
+    double radius = 0.5;   ///< Circle / CircleTrack
     double half_w = 0.5;   ///< Box 半宽 / Triangle 半底
     double half_h = 0.5;   ///< Box 半高 / Triangle 半高
+
+    /// 仅 CircleTrack：弧段起点（弧度，从 +x 轴逆时针计）与扫过的角度。
+    /// 默认整圈 2π —— 想模拟"最高点断开"就只保留下半圈→最高点那一段。
+    double arc_start = -1.5707963267948966;  ///< 默认从正下方（−π/2）开始
+    double arc_sweep = 6.283185307179586;    ///< 默认扫满 2π（整圈）
 
     /**
      * 三角形的第 i 个**局部**顶点（只有 Triangle 有效）。
@@ -50,6 +58,8 @@ struct Shape {
             case ShapeKind::Circle: return kPi * radius * radius;
             case ShapeKind::Box: return 4.0 * half_w * half_h;
             case ShapeKind::Triangle: return 2.0 * half_w * half_h;  // ½·(2hw)·(2hh)
+            // 内轨是静态的，面积只影响"未指定质量时的默认质量"，不影响动力学
+            case ShapeKind::CircleTrack: return kPi * radius * radius;
         }
         return 1.0;
     }
@@ -64,6 +74,7 @@ struct Shape {
             case ShapeKind::Box: return (half_w * half_w + half_h * half_h) / 3.0;
             case ShapeKind::Triangle:
                 return 2.0 * (half_w * half_w + half_h * half_h) / 9.0;
+            case ShapeKind::CircleTrack: return 0.5 * radius * radius;
         }
         return 1.0;
     }
@@ -83,6 +94,7 @@ struct Shape {
                 }
                 return m;
             }
+            case ShapeKind::CircleTrack: return radius;
         }
         return 1.0;
     }
@@ -172,6 +184,20 @@ struct Body {
         b.shape.kind = ShapeKind::Circle;
         b.shape.radius = radius;
         b.mass = mass;
+        b.position = pos;
+        return b;
+    }
+
+    /**
+     * 圆形内轨：静止的圆环，半径 radius。动态的圆形刚体只能从**内侧**接触它。
+     * 质量固定 1（静态物体不参与积分）；参与求解的是形状与摩擦系数。
+     */
+    static Body make_circle_track(double radius, Vec2 pos = {}) {
+        Body b;
+        b.kind = BodyKind::Static;
+        b.shape.kind = ShapeKind::CircleTrack;
+        b.shape.radius = radius;
+        b.mass = 1.0;
         b.position = pos;
         return b;
     }

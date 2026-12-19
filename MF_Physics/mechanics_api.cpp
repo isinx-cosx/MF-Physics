@@ -126,9 +126,10 @@ Value body_value(const Body& b, const World& w) {
     o.set("kind", Value(b.kind == BodyKind::Static     ? "static"
                         : b.kind == BodyKind::Kinematic ? "kinematic"
                                                         : "dynamic"));
-    o.set("shape", Value(b.shape.kind == ShapeKind::Circle     ? "circle"
-                        : b.shape.kind == ShapeKind::Box       ? "box"
-                                                               : "triangle"));
+    o.set("shape", Value(b.shape.kind == ShapeKind::Circle      ? "circle"
+                        : b.shape.kind == ShapeKind::Box         ? "box"
+                        : b.shape.kind == ShapeKind::CircleTrack ? "circle_track"
+                                                                 : "triangle"));
     o.set("radius", Value(b.shape.radius));
     o.set("halfW", Value(b.shape.half_w));
     o.set("halfH", Value(b.shape.half_h));
@@ -376,8 +377,21 @@ void register_all() {
                         throw arg_error("width / height 必须为正数");
                     }
                     b = Body::make_triangle(width, height, 1.0, pos, angle);
+                } else if (same(shape.c_str(), "circle_track")) {
+                    // 圆形内轨：静止圆环，小球只能从内侧接触（见 World::resolve_tracks）
+                    const double radius = get_double_opt(args, "radius", 1.0);
+                    if (!(radius > 0.0)) throw arg_error("radius 必须为正数");
+                    b = Body::make_circle_track(radius, pos);
+                    // 弧段：默认整圈；给 arc_start_deg / arc_deg 可只保留一段弧
+                    if (args.is_object() && args.has("arc_start_deg")) {
+                        b.shape.arc_start = get_double(args, "arc_start_deg") * 3.14159265358979323846 / 180.0;
+                    }
+                    if (args.is_object() && args.has("arc_deg")) {
+                        b.shape.arc_sweep = get_double(args, "arc_deg") * 3.14159265358979323846 / 180.0;
+                    }
                 } else {
-                    throw arg_error("shape 只接受 circle / box / triangle，收到：" + shape);
+                    throw arg_error(
+                        "shape 只接受 circle / box / triangle / circle_track，收到：" + shape);
                 }
 
                 b.material = mat;

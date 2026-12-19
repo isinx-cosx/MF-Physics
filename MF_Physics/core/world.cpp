@@ -130,6 +130,7 @@ void World::step(double dt, int substeps) {
         // 现在每子步都解，接触状态连续，摩擦才真正起作用；
         // O(n²) × substeps 对教学规模（<100 刚体）完全可接受。
         resolve_collisions();
+        resolve_tracks();
     }
 
     time_ += dt;
@@ -283,6 +284,13 @@ void World::resolve_collisions() {
                 Body& A = bodies_[i];
                 Body& B = bodies_[j];
 
+                // 圆形内轨不是实心圆盘：它只在内侧接触（由 resolve_tracks 处理），
+                // 不能进这里按圆盘做碰撞 —— 否则球会被"从外面顶开"。
+                if (A.shape.kind == ShapeKind::CircleTrack ||
+                    B.shape.kind == ShapeKind::CircleTrack) {
+                    continue;
+                }
+
                 // 两个都推不动就没必要算
                 if (A.inv_mass() + B.inv_mass() <= 0.0) continue;
 
@@ -305,6 +313,81 @@ void World::resolve_collisions() {
                     // B 是圆、A 是多边形：circle_polygon 的法线约定是"圆→多边形"，
                     // 实参换了位置，解算时也要换回来。
                     if (circle_polygon(B, A, c)) resolve_contact(B, A, c, correct);
+                }
+            }
+        }
+    }
+}
+
+/**
+ * 圆形内轨（ShapeKind::CircleTrack）与动态圆形刚体的接触求解 —— **内轨模型**：
+ *   · 只有球心在轨道圆内、且贴到内壁（dist ≥ R − r_ball）时才接触；
+ *   · 法向力只能**指向圆心**（把球推回圆内），不能拉；
+ *   · 支持不足时（例如到不了最高点的球）它自然沿抛物线落到轨道内部 —— 脱轨。
+ * 这就是"小球在竖直圆轨道内侧运动"的模型，等价于只拉不推的绳，
+ * 但它是**真实物体**（可出现在场景里、可被选中、可设摩擦）。
+ */
+void World::resolve_tracks() {
+    for (Body& t : bodies_) {
+        if (t.shape.kind != ShapeKind::CircleTrack) continue;
+        const double R = t.shape.radius;
+        for (Body& b : bodies_) {
+            if (!b.is_dynamic()) continue;
+            if (b.shape.kind != ShapeKind::Circle) continue;
+            const Vec2 d = b.position - t.position;
+            const double dist = length(d);
+            if (dist <= 1e-9) continue;
+            const double r_in = R - b.shape.radius;  // 球心可达的最大半径
+            if (r_in <= 0.0) continue;
+            // 只处理"从内侧贴壁"：圈内未贴壁 → 自由飞行；轨道外侧 → 内轨不接触
+            if (dist < r_in - 1e-9) continue;
+            if (dist > R + 1e-9) continue;
+
+            const Vec2 n = d / dist;  // 圆心 → 球心（向外）
+            // 贴壁判定：只有当球**向外**顶（vn > 0）时才算接触。
+            // 没有这一条：球在斜面上滑向切点时 dist 落在 (r_in, R] 内也会被
+            // 误判为"顶到内壁"，被提前拽到圆上并损失能量（实测临界 h 偏离 5r/2）。
+            if (dot(b.velocity, n) <= 0.0) continue;
+            // 弧段判定：不在轨道弧段内 → 不接触（"断开处"球直接飞出）
+            {
+                double rel = std::atan2(d.y, d.x) - t.shape.arc_start;
+                const double two_pi = 2.0 * 3.14159265358979323846;
+                while (rel < 0.0) rel += two_pi;
+                while (rel >= two_pi) rel -= two_pi;
+                if (rel > t.shape.arc_sweep) continue;
+            }
+            b.position -= n * (dist - r_in);  // 位置修正：推回内壁
+
+            // 法向冲量：只去掉沿外法向的速度（e=0：持续接触，不弹跳）。
+            // 这一步同时也是向心力的来源：每子步切向速度都会"探出"一个
+            // v²h/r 的外向分量，被它消掉，正是 N·h/m。
+            const double vn = dot(b.velocity, n);
+            double jn = 0.0;
+            if (vn > 0.0) {
+                jn = b.mass * vn;
+                b.velocity -= n * vn;
+            }
+
+            // 切向摩擦（第 5 问的轨道摩擦）：用轨道自身的摩擦系数，
+            // 接触点在球的外侧 r_c = n·radius，切向速度含转动项 —— 球会滚。
+            if (jn > 0.0) {
+                const Vec2 rc = n * b.shape.radius;
+                const Vec2 vc{b.velocity.x - b.angular_velocity * rc.y,
+                              b.velocity.y + b.angular_velocity * rc.x};
+                const Vec2 vt = vc - n * dot(vc, n);
+                const double vl = length(vt);
+                if (vl > 1e-9) {
+                    const Vec2 tdir = vt / vl;
+                    const double rt = cross(rc, tdir);
+                    const double kt = b.inv_mass() + b.inv_inertia() * rt * rt;
+                    if (kt > 0.0) {
+                        const double need = -vl / kt;
+                        const double jt = friction_impulse(need, jn,
+                                                          t.material.friction_static,
+                                                          t.material.friction_kinetic);
+                        b.velocity += tdir * (jt * b.inv_mass());
+                        b.angular_velocity += b.inv_inertia() * cross(rc, tdir * jt);
+                    }
                 }
             }
         }

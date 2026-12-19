@@ -168,6 +168,8 @@ private:
     void solve_constraints();
     /// 圆-圆碰撞（每步调用一次，不进子步 —— O(n²)，子步里跑代价翻倍）
     void resolve_collisions();
+    /// 圆形内轨：动态圆形刚体与 ShapeKind::CircleTrack 的内壁接触（每子步调用）
+    void resolve_tracks();
 
     std::vector<Body> bodies_;
     std::vector<Spring> springs_;

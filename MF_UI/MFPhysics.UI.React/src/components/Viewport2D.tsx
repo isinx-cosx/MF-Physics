@@ -612,6 +612,14 @@ function drawBody(
     const w = (b.halfW ?? 0.5) * 2 * ppm;
     const h = (b.halfH ?? 0.5) * 2 * ppm;
     ctx.fillRect(-w / 2, -h / 2, w, h);
+  } else if (b.shape === "circle_track") {
+    // 圆形内轨：只画圆环（空心描边），球在环的内侧运动
+    const r = Math.max(2, (b.radius ?? 1) * ppm);
+    ctx.beginPath();
+    ctx.arc(0, 0, r, 0, Math.PI * 2);
+    ctx.strokeStyle = selected ? COLORS.bodySelected : fill;
+    ctx.lineWidth = Math.max(2, r * 0.06);
+    ctx.stroke();
   } else {
     const r = Math.max(2, (b.radius ?? 0.5) * ppm);
     ctx.beginPath();

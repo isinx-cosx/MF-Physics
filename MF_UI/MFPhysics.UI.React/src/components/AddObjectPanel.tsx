@@ -16,7 +16,7 @@
 
 import type { GroundInfo } from "../lib/engine/types";
 
-export type BodyShape = "circle" | "box" | "triangle";
+export type BodyShape = "circle" | "box" | "triangle" | "circle_track";
 
 export type BodySpec = {
   shape: BodyShape;
@@ -60,6 +60,9 @@ export function specForShape(prev: BodySpec, shape: BodyShape): BodySpec {
     case "triangle":
       // 三角形原语：底宽 + **夹角**（不是"斜块"预设）。想当斜面就勾固定。
       return { ...prev, shape, width: 4, triAngleDeg: 30, angleDeg: 0, mass: 1, isStatic: false };
+    case "circle_track":
+      // 圆形内轨：静止圆环，球从**内侧**滑动。必须固定。
+      return { ...prev, shape, radius: 1.2, mass: 1, isStatic: true };
   }
 }
 
@@ -77,6 +80,10 @@ export function triangleHeight(spec: BodySpec): number {
  */
 export function defaultPlacement(spec: BodySpec, ground: GroundInfo): { x: number; y: number } {
   const gy = ground.enabled ? ground.y : 0;
+  if (spec.shape === "circle_track") {
+    // 内轨：中心放在地面以上 radius 处，最低点贴地
+    return { x: 0, y: gy + spec.radius };
+  }
   if (spec.shape === "triangle") {
     // 三角形底边在局部 y=-half_h，中心抬高 height/2 就让它底面贴地
     return { x: 0, y: gy + triangleHeight(spec) / 2 };
@@ -100,6 +107,10 @@ export function specToArgs(spec: BodySpec, x: number, y: number): Record<string,
 
   if (spec.shape === "circle") {
     return { ...base, shape: "circle", x, y, radius: spec.radius };
+  }
+  if (spec.shape === "circle_track") {
+    // 内轨始终是静止的（引擎侧 make_circle_track 已是 Static）
+    return { ...base, shape: "circle_track", x, y, radius: spec.radius, static: true };
   }
   // 立方块是 box，三角形是 triangle。
   // 三角形的高度由**底宽 × tan(夹角)** 推出，用户只填夹角，不用反算高度。
@@ -152,6 +163,7 @@ export default function AddObjectPanel({
                   ["circle", "球体"],
                   ["box", "方块"],
                   ["triangle", "三角形"],
+                  ["circle_track", "圆形内轨"],
                 ] as Array<[BodyShape, string]>
               ).map(([k, label]) => (
                 <button
@@ -166,8 +178,8 @@ export default function AddObjectPanel({
             </div>
 
             <div className="form-grid">
-              {spec.shape === "circle" ? (
-                <Field label="半径 (m)">
+              {spec.shape === "circle" || spec.shape === "circle_track" ? (
+                <Field label={spec.shape === "circle_track" ? "内轨半径 (m)" : "半径 (m)"}>
                   <NumberInput
                     value={spec.radius}
                     min={0.05}
@@ -277,7 +289,7 @@ export default function AddObjectPanel({
               固定不动（斜块/墙请勾上）
             </label>
 
-            {spec.shape !== "circle" && (
+            {spec.shape !== "circle" && spec.shape !== "circle_track" && (
               <div className="panel-note">
                 临界角：tanθ = μs。当前 θ={slopeDeg.toFixed(1)}°（tanθ=
                 {tanLimit.toFixed(2)}），μs={spec.muS.toFixed(2)} →{" "}
