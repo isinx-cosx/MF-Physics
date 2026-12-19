@@ -68,6 +68,12 @@ function begin(log: string[], cfg: WorldConfig): string | null {
   const reset = engineCall("world_reset", {});
   if (reset.isError) return errorText(reset);
   log.push("清空世界");
+
+  // 外部力程序是引擎的**全局状态**：上一个场景留下的规则会跟着跑过来。
+  // 每个场景开头清一次，避免「轨道摩擦」之类的规则污染无关场景。
+  const fp = engineCall("force_program_clear", {});
+  if (fp.isError) return errorText(fp);
+
   return null;
 }
 
@@ -505,6 +511,281 @@ const SCENARIOS: Record<
     if (c.isError) return errorText(c);
     log.push("接绳：长度 4 m，锚点 (0,7)（距离约束，不可伸长）");
     log.push("理论周期 T = 2π√(L/g) ≈ 4.01 s（小角度）");
+    return null;
+  },
+
+  /**
+   * 竖直圆轨道（斜面下滑 + 圆轨道）—— 题目 (1)(2)(4)(5)。
+   *
+   * 抽象（为什么这样建模）：
+   *   1. **斜面段只通过能量关系进入模型**：小球从高 h 静止滑下，
+   *      进入圆轨道最低点的速度为
+   *          光滑      v0² = 2gh
+   *          斜面摩擦  v0² = 2gh(1 − μ3·cotθ)   （要求 μ3 < tanθ）
+   *      斜面长度、下滑时间不在本场景里逐帧模拟 —— 抽象成"能量转换"。
+   *   2. **圆轨道 = 绳约束**：锚点在圆心、长度 r、只拉不推（kind 0）。
+   *      绳的拉力就是轨道内壁的法向支持力 N；当所需 N 为负时绳松弛，
+   *      小球离开轨道 —— "能否走完圆轨道"由此自然判出。
+   *      临界条件：最高点 N = 0 ⇔ v0² = 5gr ⇔ h = 5r/2（光滑）。
+   *   3. **轨道摩擦（第 5 问）**由外部力程序施加：
+   *          f = μ3·N，N/m = v²/r + g·cosφ   （φ 从最低点量起）
+   *      方向与速度相反；离开轨道后（距圆心 > r）自动失效。
+   *   4. 小球半径 R=0.15 m 放在最低点（圆心在 (0, R+r)）；
+   *      地面 y=0，摩擦 0、恢复 0 —— 仅用于第 (2) 问落地。
+   */
+  loop_track(log, args) {
+    const r = Math.min(Math.max(Number(args["r"] ?? 1.0), 0.2), 20);
+    const h = Math.max(0, Number(args["h"] ?? 2.5 * r));
+    const thetaDeg = Math.min(Math.max(Number(args["theta_deg"] ?? 30), 5), 80);
+    const mu3 = Math.max(0, Math.min(0.95, Number(args["mu3"] ?? 0)));
+    const trackFriction = Boolean(args["track_friction"]);
+    const g = 9.81;
+    const th = (thetaDeg * Math.PI) / 180;
+
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: -g,
+      ground_enabled: true,
+      ground_y: 0,
+      ground_friction: 0,
+      ground_restitution: 0,
+    });
+    if (err) return err;
+
+    // ① 斜面段 → 进入圆轨道最低点的速度
+    let v2 = 2 * g * h;
+    if (mu3 > 0) {
+      const eff = 1 - mu3 / Math.tan(th);
+      if (eff <= 0) {
+        return `μ3=${mu3} ≥ tanθ=${Math.tan(th).toFixed(3)}，小球在斜面上无法下滑`;
+      }
+      v2 *= eff;
+    }
+    const v0 = Math.sqrt(v2);
+    log.push(
+      mu3 > 0
+        ? `斜面摩擦：v0 = √(2gh(1−μ3·cotθ)) = ${v0.toFixed(3)} m/s`
+        : `斜面光滑：v0 = √(2gh) = ${v0.toFixed(3)} m/s`,
+    );
+
+    // ② 小球放在圆轨道最低点
+    const R = 0.15;
+    const cy = R + r; // 圆心高度
+    const b = engineCall("world_add_body", {
+      shape: "circle",
+      x: 0,
+      y: R,
+      radius: R,
+      mass: 1,
+      material: "steel",
+      friction_static: 0,
+      friction_kinetic: 0,
+      restitution: 0,
+      linear_damping: 0,
+      vx: v0,
+      vy: 0,
+    });
+    if (b.isError) return errorText(b);
+    const id = Number((b.value as { id?: number } | null)?.id ?? 1);
+    log.push(`小球 m=1 kg：从最低点以 v0=${v0.toFixed(3)} m/s 进入（id=${id}）`);
+
+    // ③ 圆轨道 = 绳（只拉不推）
+    const c = engineCall("world_add_constraint", {
+      a: id,
+      anchor_x: 0,
+      anchor_y: cy,
+      length: r,
+      kind: 0,
+    });
+    if (c.isError) return errorText(c);
+    log.push(
+      `圆轨道：r=${r} m，圆心 (0, ${cy.toFixed(2)})，用绳约束等效内壁支持力（只拉不推）`,
+    );
+
+    // ④ 轨道摩擦（附加题）
+    if (trackFriction && mu3 > 0) {
+      const cyv = cy.toFixed(4);
+      const Nn = `clamp((vx*vx+vy*vy)/${r} + ${g}*(${cyv}-y)/${r}, 0, 1e9)`;
+      const k = `clamp((${r}+0.05-sqrt(x*x+(y-${cyv})*(y-${cyv})))/0.05, 0, 1)`;
+      const sp = `(sqrt(vx*vx+vy*vy)+1e-9)`;
+      const fp = engineCall("force_program_set", {
+        rules: [
+          {
+            target: "id",
+            id,
+            kind: "expr",
+            ex: `-${mu3}*m*${Nn}*${k}*vx/${sp}`,
+            ey: `-${mu3}*m*${Nn}*${k}*vy/${sp}`,
+          },
+        ],
+      });
+      if (fp.isError) return errorText(fp);
+      log.push("轨道摩擦：f = μ3·N，N/m = v²/r + g·cosφ，方向与速度相反");
+    } else if (trackFriction) {
+      log.push("轨道摩擦：μ3 = 0，不施加");
+    }
+
+    // ⑤ 理论对照
+    const eff = mu3 > 0 ? 1 - mu3 / Math.tan(th) : 1;
+    const hmin = (2.5 * r) / eff;
+    log.push(`理论：走完光滑圆轨道需 v0² ≥ 5gr → h_min = ${hmin.toFixed(3)} m（含斜面摩擦折减）`);
+    if (h >= hmin) {
+      log.push("当前 h ≥ h_min：小球应能走完圆轨道");
+    } else {
+      log.push("当前 h < h_min：小球应在到达最高点前脱离轨道");
+    }
+    log.push(
+      trackFriction && mu3 > 0
+        ? "轨道有摩擦时无简单解析式 —— 以本场景的逐帧数值结果为准"
+        : "临界：h = 5r/2 时最高点支持力为 0，小球在最高点脱离后做平抛",
+    );
+    return null;
+  },
+
+  /**
+   * 木块 + 不固定长木板（题目 (3)(4)）。
+   *
+   * 抽象：
+   *   · 木块滑上木板时的速度直接给出（v0）—— 由前面的高度/摩擦折算；
+   *   · 木板在地面上：引擎规则「对静态景物（地面）用动态物体自身的摩擦系数」
+   *     → 木板 μ = μ2（木板-地面）；
+   *   · 木块与木板之间引擎用**几何平均**合成 → 木块 μ = μ1²/μ2，
+   *     合成后 √(μ1²/μ2 · μ2) = μ1；
+   *   · 摩擦生热 Q = μ1·m·g·s_rel（s_rel = 木块相对木板的滑动距离）。
+   */
+  board_block(log, args) {
+    const m = Math.min(Math.max(Number(args["m"] ?? 1), 0.01), 1000);
+    const M = Math.min(Math.max(Number(args["M"] ?? 3), 0.01), 1000);
+    const mu1 = Math.min(Math.max(Number(args["mu1"] ?? 0.4), 0), 5);
+    const mu2 = Math.min(Math.max(Number(args["mu2"] ?? 0.05), 0.001), 5);
+    const v0 = Math.max(0, Number(args["v0"] ?? 7.0));
+    const g = 9.81;
+
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: -g,
+      ground_enabled: true,
+      ground_y: 0,
+      ground_friction: 0,
+      ground_restitution: 0,
+    });
+    if (err) return err;
+
+    const bh = 0.1; // 木板半高
+    const board = engineCall("world_add_body", {
+      shape: "box",
+      x: 0,
+      y: bh,
+      width: 9,
+      height: 2 * bh,
+      mass: M,
+      friction_static: mu2,
+      friction_kinetic: mu2,
+      restitution: 0,
+      linear_damping: 0,
+    });
+    if (board.isError) return errorText(board);
+    log.push(`木板：M=${M} kg，长 9 m，高 0.2 m，μ(木板-地面)=${mu2}`);
+
+    const half = 0.15;
+    const block = engineCall("world_add_body", {
+      shape: "box",
+      x: -4.0,
+      y: 2 * bh + half,
+      width: 2 * half,
+      height: 2 * half,
+      mass: m,
+      friction_static: (mu1 * mu1) / mu2,
+      friction_kinetic: (mu1 * mu1) / mu2,
+      restitution: 0,
+      linear_damping: 0,
+      vx: v0,
+      vy: 0,
+    });
+    if (block.isError) return errorText(block);
+
+    // 木板是否会被带动：μ1·m·g > μ2·(m+M)·g
+    const drive = mu1 * m * g;
+    const resist = mu2 * (m + M) * g;
+    if (drive <= resist) {
+      log.push(
+        `μ1·m·g=${drive.toFixed(3)} ≤ μ2(M+m)g=${resist.toFixed(3)} → 木板保持静止：` +
+          `Q = ½·m·v0² = ${(0.5 * m * v0 * v0).toFixed(3)} J`,
+      );
+    } else {
+      const a1 = mu1 * g; // 木块减速度
+      const a2 = (drive - resist) / M; // 木板加速度
+      const t = v0 / (a1 + a2); // 到共速时间
+      const V = a2 * t;
+      const q = 0.5 * m * v0 * v0 * (a1 / (a1 + a2));
+      log.push(
+        `μ1·m·g=${drive.toFixed(3)} > μ2(M+m)g=${resist.toFixed(3)} → 木板被带动：` +
+          `木块 v0=${v0} m/s，a1=${a1.toFixed(3)}，a2=${a2.toFixed(3)} m/s²`,
+      );
+      log.push(
+        `到共速 t=${t.toFixed(3)} s，共同速度 V=${V.toFixed(3)} m/s，` +
+          `理论摩擦生热 Q=μ1·m·g·s_rel=${q.toFixed(3)} J（相对滑动 s_rel=${(q / (mu1 * m * g)).toFixed(3)} m）`,
+      );
+    }
+    log.push("注意：默认参数下木块/木板用到的摩擦是引擎的几何平均合成，见上注释");
+    return null;
+  },
+
+  /**
+   * 最高点断开（题目 (2)）：轨道在最高处断开，小球以水平速度 v_top 离开，
+   * 之后只受重力 —— 从高度 2r 处做平抛。
+   *
+   * v_top 由能量守恒给出：½m·v_top² + mg·2r = mgh ⇒ v_top = √(2g(h−2r))
+   * （h 为释放高度，相对圆轨道最低点）。若直接取 h = 5r/2（第 1 问临界），
+   * 则 v_top = √(gr)。
+   */
+  loop_top_detach(log, args) {
+    const r = Math.min(Math.max(Number(args["r"] ?? 1.0), 0.2), 20);
+    const h = Math.max(0, Number(args["h"] ?? 2.5 * r));
+    const g = 9.81;
+    const R = 0.15;
+
+    const err = begin(log, {
+      gravity_x: 0,
+      gravity_y: -g,
+      ground_enabled: true,
+      ground_y: 0,
+      ground_friction: 0,
+      ground_restitution: 0,
+    });
+    if (err) return err;
+
+    if (h < 2 * r) {
+      return `h=${h} < 2r=${2 * r}：小球到不了最高点，无法从最高处断开`;
+    }
+    const vTop = Math.sqrt(2 * g * (h - 2 * r));
+    const cy = R + r;
+    const yTop = cy + r; // 最高点（球心）
+
+    const b = engineCall("world_add_body", {
+      shape: "circle",
+      x: 0,
+      y: yTop,
+      radius: R,
+      mass: 1,
+      material: "steel",
+      friction_static: 0,
+      friction_kinetic: 0,
+      restitution: 0,
+      linear_damping: 0,
+      vx: vTop,
+      vy: 0,
+    });
+    if (b.isError) return errorText(b);
+
+    log.push(`轨道在最高点 (0, ${yTop.toFixed(2)}) 断开：小球以水平速度 v_top=${vTop.toFixed(3)} m/s 离开`);
+    log.push(
+      `理论：落地动能 Ek = mgh = ${(g * h).toFixed(3)} J（m=1 kg），` +
+        `vx:vy = v_top : √(2g·2r) = ${vTop.toFixed(3)} : ${Math.sqrt(4 * g * r).toFixed(3)}`,
+    );
+    if (Math.abs(h - 2.5 * r) < 1e-9) {
+      log.push("取 h=5r/2：v_top=√(gr)，落地 Ek=2.5mgr，vx:vy = 1:2");
+    }
     return null;
   },
 };

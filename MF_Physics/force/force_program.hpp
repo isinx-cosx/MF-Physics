@@ -316,10 +316,10 @@ private:
         }
 
         ++p_;  // 吃掉 '('
-        auto arg = [&]() {
-            parse_expr();
-            return eat(',');
-        };
+        // 只负责"吃掉逗号分隔符"。**不能再 parse_expr()** ——
+        // 调用方已经在每个参数前解析过一次；这里再解析一遍会导致
+        // 参数被读两次、多参数函数恒报"需要 N 个参数"（实测 clamp 即如此）。
+        auto arg = [&]() { return eat(','); };
         auto op1 = [&](Op o) {
             // 一元函数：只允许一个参数
             parse_expr();

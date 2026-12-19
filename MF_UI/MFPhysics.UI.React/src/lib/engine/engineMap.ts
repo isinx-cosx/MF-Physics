@@ -233,6 +233,62 @@ export const MODES: ModeSpec[] = [
       "world_add_constraint",
     ],
   },
+  {
+    id: "scn_loop_track",
+    label: "竖直圆轨道（斜面+圆环）",
+    group: "经典力学",
+    desc:
+      "斜面下滑折算为进入圆轨道最低点的速度；圆轨道用绳约束等效内壁支持力，" +
+      "可判能否走完圆轨道（临界 h=5r/2），可开斜面/轨道摩擦。",
+    kind: "scenario",
+    scenario: "loop_track",
+    args: [
+      { key: "r", kind: "number", def: 1.0, label: "圆轨道半径 r (m)" },
+      { key: "h", kind: "number", def: 2.5, label: "释放高度 h (m)" },
+      { key: "theta_deg", kind: "number", def: 30, label: "斜面倾角 θ (°)" },
+      { key: "mu3", kind: "number", def: 0, label: "摩擦系数 μ3" },
+      { key: "track_friction", kind: "bool", def: false, label: "轨道也有摩擦" },
+    ],
+    requires: [
+      "world_create",
+      "world_reset",
+      "world_add_body",
+      "world_add_constraint",
+    ],
+  },
+  {
+    id: "scn_board_block",
+    label: "木块+长木板（摩擦生热）",
+    group: "经典力学",
+    desc:
+      "木块以 v0 滑上不固定的长木板；木板-地面 μ2、木块-木板 μ1。" +
+      "理论 Q = μ1·m·g·s_rel（相对滑动距离）。",
+    kind: "scenario",
+    scenario: "board_block",
+    args: [
+      { key: "v0", kind: "number", def: 7.0, label: "木块进入木板速度 (m/s)" },
+      { key: "m", kind: "number", def: 1.0, label: "木块质量 m (kg)" },
+      { key: "M", kind: "number", def: 3.0, label: "木板质量 M (kg)" },
+      { key: "mu1", kind: "number", def: 0.4, label: "木块-木板 μ1" },
+      { key: "mu2", kind: "number", def: 0.05, label: "木板-地面 μ2" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
+  {
+    id: "scn_loop_detach",
+    label: "圆轨道最高点断开",
+    group: "经典力学",
+    desc:
+      "轨道在最高点断开，小球以水平速度 v_top=√(2g(h−2r)) 离开后平抛落地；" +
+      "可核验落地动能与 vx:vy（h=5r/2 时 vx:vy=1:2）。",
+    kind: "scenario",
+    scenario: "loop_top_detach",
+    args: [
+      { key: "r", kind: "number", def: 1.0, label: "圆轨道半径 r (m)" },
+      { key: "h", kind: "number", def: 2.5, label: "释放高度 h (m)" },
+    ],
+    requires: ["world_create", "world_reset", "world_add_body"],
+  },
 
   // ── 世界控制 ───────────────────────────────────────────────────────────
   {

@@ -986,6 +986,12 @@ void test_force_program_abi() {
         check(bad3["isError"].as_bool(), "rules 非数组必须报错");
     }
 
+    // ③b 多参数函数（clamp/min/max/pow）—— 参数解析必须只消费一次
+    {
+        const Value ok1 = call("force_program_set",
+            R"J({"rules":[{"target":"all","kind":"expr","ex":"clamp(x,0,1)","ey":"min(y,2)+max(x,3)"}]})J");
+        check(!ok1["isError"].as_bool(), "clamp/min/max 多参数函数应能编译");
+    }
     // ④ 回读
     call("force_program_clear", "{}");
     check(!call("force_program_get", "{}")["isError"].as_bool(), "回读应成功");
