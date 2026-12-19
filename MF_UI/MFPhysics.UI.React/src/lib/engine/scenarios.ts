@@ -867,8 +867,10 @@ const SCENARIOS: Record<
       restitution: 0,
     };
     if (breakTop) {
-      trackArgs.arc_start_deg = -90;
-      trackArgs.arc_deg = 180;   // 下半圈 → 右侧 → 最高点，球到顶后飞出
+      // 球从切点（角度 θ−90°）出发，在镜像斜面的布局里沿**顺时针**（角度减小）经最低点、左侧到最高点。
+      // 弧段按"从 arc_start 起角度递增"约定：起点 = (θ−90) − (180+θ) = −270°，扫过 180+θ。
+      trackArgs.arc_start_deg = -270;
+      trackArgs.arc_deg = 180 + thetaDeg;
     }
     const tr = engineCall("world_add_body", trackArgs);
     if (tr.isError) return errorText(tr);
