@@ -350,6 +350,54 @@ static std::string call(const char* name, const char* args) {
                                                                                    : sizeof(buf) - 1));
 }
 
+// ── 三维版题目模型：斜面 → 竖直圆形内轨 → 小球 ─────────────────────────────
+// 几何与二维版同一套参数（r=1, θ=30°, h=2.5=5r/2 临界）：
+//   · 圆形内轨：圆心 (0, cy, 0)，半径 R = r + 球半径 → 球心轨迹半径 = r
+//   · 斜面：倾角 θ 的静态长方体（绕 z 轴转 −θ），顶面与球心轨迹圆在切点相切
+//   · 小球从斜面上高 h 处静止释放（h 从轨道最低点量起）
+static void build_problem_scene() {
+    const double th = 30.0 * 3.14159265358979 / 180.0;
+    const double r = 1.0;      // 圆轨道半径（球心轨迹）
+    const double h = 2.5;      // 释放高度（从轨道最低点量起），临界 5r/2
+    const double Rb = 0.05;    // 球半径（很小，近似质点）
+    const double yb = Rb + 0.05;   // 轨道最低点处球心高度（离地 5 cm）
+    const double cy = yb + r;      // 圆心高度
+    const double sx = std::sin(th);
+    const double cx = std::cos(th);
+    const double ptx = -r * sx;               // 切点（球心）x
+    const double pty = yb + r * (1.0 - cx);   // 切点（球心）y
+    const double s = (yb + h - pty) / sx;     // 释放点离切点的斜面距离
+    const double qx = ptx - s * cx;
+    const double qy = yb + h;
+
+    char args[512];
+    call("world3d_create", R"({"reset":true,"gravity_y":-9.81,"ground_enabled":true})");
+
+    // 斜面（静态长方体）：顶面经过 F = P_c − Rb·n，n = (sinθ, cosθ) 为外法向
+    const double fx = ptx - Rb * sx;
+    const double fy = pty - Rb * cx;
+    const double mid = 2.7;    // 斜面中点在面上的参数（从切点沿斜面向下为正）
+    const double mfx = fx - mid * cx;
+    const double mfy = fy + mid * sx;
+    const double bx = mfx - sx * 0.1;   // 长方体中心 = 面心 − n·(厚度/2)
+    const double by = mfy - cx * 0.1;
+    std::snprintf(args, sizeof(args),
+        R"({"x":%.4f,"y":%.4f,"z":0,"hx":3.0,"hy":0.1,"hz":1.0,"mass":1,"static":true,"friction":0,"restitution":0,"angle_z":%.6f})",
+        bx, by, -th);
+    call("world3d_add_box", args);
+
+    // 圆形内轨（竖直平面 xy 内）
+    std::snprintf(args, sizeof(args),
+        R"({"x":0,"y":%.4f,"z":0,"radius":%.4f})", cy, r + Rb);
+    call("world3d_add_track", args);
+
+    // 小球：静止释放
+    std::snprintf(args, sizeof(args),
+        R"({"x":%.4f,"y":%.4f,"z":0,"radius":%.4f,"mass":1,"friction":0,"restitution":0})",
+        qx, qy, Rb);
+    call("world3d_add_sphere", args);
+}
+
 int main() {
     WNDCLASSEXW wc = {};
     wc.cbSize = sizeof(wc);
@@ -401,10 +449,8 @@ int main() {
     int body_count = 0;
     bool running = false;
     if (engine_ok) {
-        call("world3d_create", R"({"reset":true,"gravity_y":-9.81,"ground_enabled":true})");
-        call("world3d_add_box",
-             R"({"x":0,"y":0.5,"z":0,"hx":3,"hy":0.5,"hz":3,"mass":1,"static":true})");
-        call("world3d_add_sphere", R"({"x":0,"y":4,"z":0,"radius":0.45,"mass":1})");
+        call("world3d_ui", R"({"visible":true})");
+        build_problem_scene();
     }
 
     IMGUI_CHECKVERSION();
@@ -463,10 +509,7 @@ int main() {
         ImGui::TextUnformatted("三维运动");
         ImGui::Separator();
         if (ImGui::Button("重置场景", ImVec2(-1, 0)) && engine_ok) {
-            call("world3d_create", R"({"reset":true,"gravity_y":-9.81,"ground_enabled":true})");
-            call("world3d_add_box",
-                 R"({"x":0,"y":0.5,"z":0,"hx":3,"hy":0.5,"hz":3,"mass":1,"static":true})");
-            call("world3d_add_sphere", R"({"x":0,"y":4,"z":0,"radius":0.45,"mass":1})");
+            build_problem_scene();
         }
         if (ImGui::Button("加球", ImVec2(-1, 0)) && engine_ok) {
             // 位置按体数错开，避免全都叠在同一点
@@ -615,17 +658,26 @@ int main() {
             }
             const int kCount = body_count;
 
-            // 按 kind 分流：0 = 球，1 = 棱柱。
+            // 按 kind 分流：0 = 球，1 = 棱柱，2 = 圆形内轨。
             // 引擎给的实例布局里 offset 10 就是 kind（见 world3d_fill_instances）。
             static float s_cube[4096 * 16];
             static float s_sph[4096 * 16];
+            static float s_trk[4096 * 16];
             int cube_n = 0;
             int sph_n = 0;
+            int trk_n = 0;
             for (int i = 0; i < kCount; ++i) {
                 const float* src = &s_inst[i * 16];
-                float* dst = (src[10] < 0.5f) ? &s_sph[sph_n * 16] : &s_cube[cube_n * 16];
-                std::memcpy(dst, src, 16 * sizeof(float));
-                if (src[10] < 0.5f) ++sph_n; else ++cube_n;
+                if (src[10] < 0.5f) {
+                    std::memcpy(&s_sph[sph_n * 16], src, 16 * sizeof(float));
+                    ++sph_n;
+                } else if (src[10] < 1.5f) {
+                    std::memcpy(&s_cube[cube_n * 16], src, 16 * sizeof(float));
+                    ++cube_n;
+                } else {
+                    std::memcpy(&s_trk[trk_n * 16], src, 16 * sizeof(float));
+                    ++trk_n;
+                }
             }
 
             // 球体网格：首次使用时生成（半径 0.5，与立方体缩放语义一致）
@@ -681,7 +733,63 @@ int main() {
                 s_sphere_idx = static_cast<UINT>(si.size());
             }
 
-            if ((cube_n > 0 || sph_n > 0) && ensure_inst(static_cast<UINT>(cube_n > sph_n ? cube_n : sph_n))) {
+            // 圆形内轨的网格：圆环（torus），主半径 0.5、管半径 0.04，位于 xy 平面。
+            // 实例缩放 = 直径 2R → 主半径正好 R。
+            static ID3D11Buffer* s_vb_torus = nullptr;
+            static ID3D11Buffer* s_ib_torus = nullptr;
+            static UINT s_torus_idx = 0;
+            if (!s_vb_torus) {
+                std::vector<float> tv;
+                std::vector<unsigned> ti;
+                const int seg = 48;
+                const int sides = 10;
+                const float kPi = 3.14159265358979f;
+                const float tube = 0.04f;
+                for (int u = 0; u <= seg; ++u) {
+                    const float a = 2.0f * kPi * static_cast<float>(u) / static_cast<float>(seg);
+                    for (int v = 0; v <= sides; ++v) {
+                        const float b = 2.0f * kPi * static_cast<float>(v) / static_cast<float>(sides);
+                        const float cr = std::cos(b);
+                        const float sr = std::sin(b);
+                        const float nx = cr * std::cos(a);
+                        const float ny = cr * std::sin(a);
+                        const float nz = sr;
+                        tv.push_back((0.5f + tube * cr) * std::cos(a));
+                        tv.push_back((0.5f + tube * cr) * std::sin(a));
+                        tv.push_back(tube * sr);
+                        tv.push_back(nx);
+                        tv.push_back(ny);
+                        tv.push_back(nz);
+                    }
+                }
+                for (int u = 0; u < seg; ++u) {
+                    for (int v = 0; v < sides; ++v) {
+                        const unsigned a0 = static_cast<unsigned>(u * (sides + 1) + v);
+                        const unsigned b0 = static_cast<unsigned>((u + 1) * (sides + 1) + v);
+                        ti.push_back(a0);
+                        ti.push_back(b0);
+                        ti.push_back(a0 + 1);
+                        ti.push_back(a0 + 1);
+                        ti.push_back(b0);
+                        ti.push_back(b0 + 1);
+                    }
+                }
+                D3D11_BUFFER_DESC bd = {};
+                bd.Usage = D3D11_USAGE_IMMUTABLE;
+                bd.ByteWidth = static_cast<UINT>(tv.size() * sizeof(float));
+                bd.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+                D3D11_SUBRESOURCE_DATA sd = {};
+                sd.pSysMem = tv.data();
+                g_device->CreateBuffer(&bd, &sd, &s_vb_torus);
+                bd.ByteWidth = static_cast<UINT>(ti.size() * sizeof(unsigned));
+                bd.BindFlags = D3D11_BIND_INDEX_BUFFER;
+                D3D11_SUBRESOURCE_DATA sid = {};
+                sid.pSysMem = ti.data();
+                g_device->CreateBuffer(&bd, &sid, &s_ib_torus);
+                s_torus_idx = static_cast<UINT>(ti.size());
+            }
+
+            if ((cube_n > 0 || sph_n > 0 || trk_n > 0) && ensure_inst(static_cast<UINT>(cube_n > sph_n ? cube_n : (sph_n > trk_n ? sph_n : trk_n)))) {
                 D3D11_VIEWPORT vp = {};
                 vp.TopLeftX = side_w;
                 vp.Width = static_cast<float>(g_client_w) - side_w;
@@ -721,6 +829,19 @@ int main() {
                     g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
                     g_context->IASetIndexBuffer(s_ib_sphere, DXGI_FORMAT_R32_UINT, 0);
                     g_context->DrawIndexedInstanced(s_sphere_idx, static_cast<UINT>(sph_n), 0, 0, 0);
+                }
+
+                // ③ 圆形内轨：圆环（torus），复用同一块实例缓冲
+                if (trk_n > 0 && g_vb_inst) {
+                    D3D11_MAPPED_SUBRESOURCE im = {};
+                    if (SUCCEEDED(g_context->Map(g_vb_inst, 0, D3D11_MAP_WRITE_DISCARD, 0, &im))) {
+                        std::memcpy(im.pData, s_trk, static_cast<size_t>(trk_n) * 16 * sizeof(float));
+                        g_context->Unmap(g_vb_inst, 0);
+                    }
+                    ID3D11Buffer* vbs[2] = {s_vb_torus, g_vb_inst};
+                    g_context->IASetVertexBuffers(0, 2, vbs, strides, offsets);
+                    g_context->IASetIndexBuffer(s_ib_torus, DXGI_FORMAT_R32_UINT, 0);
+                    g_context->DrawIndexedInstanced(s_torus_idx, static_cast<UINT>(trk_n), 0, 0, 0);
                 }
             }
         }

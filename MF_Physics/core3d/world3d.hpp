@@ -25,7 +25,8 @@
 namespace mf {
 namespace r3 {
 
-enum class Shape3D { Sphere, Box };
+// CircleTrack（三维圆形内轨）：竖直平面（xy 平面）内的圆环，球只从**内侧**接触。
+enum class Shape3D { Sphere, Box, CircleTrack };
 
 struct Body3D {
     Shape3D shape = Shape3D::Sphere;
@@ -34,8 +35,11 @@ struct Body3D {
     Quat orientation{};
     Vec3 angular_velocity{};
 
-    double radius = 0.5;      ///< Sphere 用
+    double radius = 0.5;      ///< Sphere / CircleTrack 用
     Vec3 half{0.5, 0.5, 0.5}; ///< Box 半尺寸
+    /// 仅 CircleTrack：弧段（xy 平面，从 +x 逆时针，弧度）。默认整圈。
+    double arc_start = 0.0;
+    double arc_sweep = 6.283185307179586;
 
     double mass = 1.0;
     Vec3 inertia_body{0.4, 0.4, 0.4}; ///< 主轴惯量（体坐标系）
@@ -92,6 +96,20 @@ inline Body3D make_box(double x, double y, double z, const Vec3& half, double ma
     return b;
 }
 
+/**
+ * 三维圆形内轨（竖直平面 xy 内的圆环）。静止物体。
+ * 球心轨迹半径为 radius − 球半径。
+ */
+inline Body3D make_track(double x, double y, double z, double radius) {
+    Body3D b;
+    b.shape = Shape3D::CircleTrack;
+    b.position = {x, y, z};
+    b.radius = radius;
+    b.mass = 1.0;
+    b.is_static = true;
+    return b;
+}
+
 class World3D {
 public:
     Vec3 gravity{0.0, -9.81, 0.0};
@@ -129,6 +147,76 @@ public:
             build_contacts(contacts);
             for (int it = 0; it < kSolverIterations; ++it) {
                 for (Contact& c : contacts) solve(c, it == 0);
+            }
+            solve_tracks();
+        }
+    }
+
+    /**
+     * 三维圆形内轨求解（内轨模型，与二维 circle_track 同一套约定）：
+     *   · 动态球体的球心在 xy 平面内到圆心距离 = radius − 球半径 时贴壁；
+     *   · 只有"向外顶"（vn > 0）才算接触 —— 球在斜面上滑向切点时不会被提前拽上圆；
+     *   · 接触时球被推回圆内（位置投影），去掉外向径向速度（向心力的来源），
+     *     并按轨道自身的摩擦系数施加切向摩擦（球会滚）；
+     *   · 弧段之外不接触（"断开处"球自然飞出）；
+     *   · 贴壁时把球约束在轨道平面 z = 圆心 z 上（环形槽的约束）。
+     */
+    void solve_tracks() {
+        for (Body3D& t : bodies) {
+            if (t.shape != Shape3D::CircleTrack) continue;
+            const double R = t.radius;
+            for (Body3D& b : bodies) {
+                if (b.is_static || b.shape != Shape3D::Sphere) continue;
+                const double dx = b.position.x - t.position.x;
+                const double dy = b.position.y - t.position.y;
+                const double rho = std::sqrt(dx * dx + dy * dy);
+                if (rho <= 1e-12) continue;
+                const double r_in = R - b.radius;
+                if (r_in <= 0.0) continue;
+                if (rho < r_in - 1e-9) continue;   // 圈内不接触
+                if (rho > R + 1e-9) continue;      // 圈外不接触
+                const Vec3 n{dx / rho, dy / rho, 0.0};
+                const double vn = dot(b.velocity, n);
+                if (vn <= 0.0) continue;           // 不是向外顶
+                {
+                    double rel = std::atan2(dy, dx) - t.arc_start;
+                    const double two_pi = 2.0 * 3.14159265358979323846;
+                    while (rel < 0.0) rel += two_pi;
+                    while (rel >= two_pi) rel -= two_pi;
+                    if (rel > t.arc_sweep) continue;
+                }
+                const double corr = rho - r_in;
+                b.position.x -= n.x * corr;
+                b.position.y -= n.y * corr;
+                b.position.z = t.position.z;   // 约束在轨道平面
+                b.velocity.z = 0.0;
+                double jn = 0.0;
+                {
+                    const double v2 = dot(b.velocity, n);
+                    if (v2 > 0.0) {
+                        jn = b.mass * v2;
+                        b.velocity -= n * v2;
+                    }
+                }
+                if (jn > 0.0) {
+                    const Vec3 rc = n * b.radius;
+                    const Vec3 vc = b.velocity + cross(b.angular_velocity, rc);
+                    const Vec3 tau{-n.y, n.x, 0.0};
+                    const double vt = dot(vc, tau);
+                    const Vec3 rcxt = cross(rc, tau);
+                    const double k = b.inv_mass() +
+                                     dot(rcxt, mat3_mul_vec(b.inv_inertia_world(), rcxt));
+                    if (k > 1e-12) {
+                        double jt = -vt / k;
+                        const double maxj = t.friction_kinetic * jn;
+                        if (jt > maxj) jt = maxj;
+                        if (jt < -maxj) jt = -maxj;
+                        const Vec3 imp = tau * jt;
+                        b.velocity += imp * b.inv_mass();
+                        b.angular_velocity +=
+                            mat3_mul_vec(b.inv_inertia_world(), cross(rc, imp));
+                    }
+                }
             }
         }
     }

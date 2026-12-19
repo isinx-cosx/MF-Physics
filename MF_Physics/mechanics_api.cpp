@@ -1016,14 +1016,40 @@ void register_all() {
                 mf::r3::Body3D b = mf::r3::make_box(get_double_opt(args, "x", 0.0),
                                                    get_double_opt(args, "y", 1.0),
                                                    get_double_opt(args, "z", 0.0), half, mass);
-                b.orientation = mf::r3::quat_from_axis_angle(
-                    {0.0, 1.0, 0.0}, get_double_opt(args, "angle_y", 0.0));
+                const double angle_y = get_double_opt(args, "angle_y", 0.0);
+                const double angle_z = get_double_opt(args, "angle_z", 0.0);
+                // 先绕 z 转（斜面倾角），再绕 y 转（朝向）；纯斜面场景 angle_y = 0
+                b.orientation = mf::r3::quat_mul(
+                    mf::r3::quat_from_axis_angle({0.0, 1.0, 0.0}, angle_y),
+                    mf::r3::quat_from_axis_angle({0.0, 0.0, 1.0}, angle_z));
                 b.restitution = get_double_opt(args, "restitution", 0.2);
                 b.friction_kinetic = get_double_opt(args, "friction", 0.4);
                 b.is_static = get_bool_opt(args, "static", false);
                 return Value(static_cast<long long>(w.add_body(b)));
             },
-            "{x,y,z,hx,hy,hz,angle_y,mass,static}"));
+                "{x,y,z,hx,hy,hz,angle_y,mass,static}"));
+
+    /* 三维圆形内轨：竖直平面（xy 平面）内的圆环，球只从内侧接触（内轨模型）。 */
+    mf::registry::register_function(
+        "world3d_add_track",
+        make_handler(
+            [](const Value& args) -> Value {
+                std::lock_guard<std::mutex> lock(world3d_mutex());
+                mf::r3::World3D& w = world3d_instance();
+                const double radius = get_double_opt(args, "radius", 1.0);
+                if (!(radius > 0.0)) throw arg_error("radius 必须为正数");
+                mf::r3::Body3D b = mf::r3::make_track(
+                    get_double_opt(args, "x", 0.0), get_double_opt(args, "y", 1.0),
+                    get_double_opt(args, "z", 0.0), radius);
+                if (args.is_object() && args.has("arc_start_deg")) {
+                    b.arc_start = get_double(args, "arc_start_deg") * 3.14159265358979323846 / 180.0;
+                }
+                if (args.is_object() && args.has("arc_deg")) {
+                    b.arc_sweep = get_double(args, "arc_deg") * 3.14159265358979323846 / 180.0;
+                }
+                return Value(static_cast<long long>(w.add_body(b)));
+            },
+            "{x,y,z,radius,arc_start_deg?,arc_deg?}"));
 
     mf::registry::register_function(
         "world3d_viewport",
@@ -1093,7 +1119,9 @@ void register_all() {
                     item.set("hy", Value(b.half.y));
                     item.set("hz", Value(b.half.z));
                     item.set("shape",
-                             Value(b.shape == mf::r3::Shape3D::Sphere ? "sphere" : "box"));
+                             Value(b.shape == mf::r3::Shape3D::Sphere      ? "sphere"
+                                   : b.shape == mf::r3::Shape3D::Box        ? "box"
+                                                                            : "circle_track"));
                     item.set("static", Value(b.is_static));
                     arr.push_back(item);
                 }
@@ -1139,9 +1167,10 @@ extern "C" __declspec(dllexport) int world3d_fill_instances(float* out, int capa
     for (int i = 0; i < count; ++i) {
         const mf::r3::Body3D& b = w.bodies[static_cast<std::size_t>(i)];
         const bool is_sphere = (b.shape == mf::r3::Shape3D::Sphere);
-        const double sx = is_sphere ? b.radius * 2.0 : b.half.x * 2.0;
-        const double sy = is_sphere ? b.radius * 2.0 : b.half.y * 2.0;
-        const double sz = is_sphere ? b.radius * 2.0 : b.half.z * 2.0;
+        const bool is_track = (b.shape == mf::r3::Shape3D::CircleTrack);
+        const double sx = (is_sphere || is_track) ? b.radius * 2.0 : b.half.x * 2.0;
+        const double sy = (is_sphere || is_track) ? b.radius * 2.0 : b.half.y * 2.0;
+        const double sz = (is_sphere || is_track) ? b.radius * 2.0 : b.half.z * 2.0;
 
         out[o + 0] = static_cast<float>(b.position.x);
         out[o + 1] = static_cast<float>(b.position.y);
@@ -1153,7 +1182,7 @@ extern "C" __declspec(dllexport) int world3d_fill_instances(float* out, int capa
         out[o + 7] = static_cast<float>(b.orientation.w);
         out[o + 8] = static_cast<float>(sy);
         out[o + 9] = static_cast<float>(sz);
-        out[o + 10] = is_sphere ? 0.0f : 1.0f;
+        out[o + 10] = is_sphere ? 0.0f : (is_track ? 2.0f : 1.0f);
         out[o + 11] = static_cast<float>(b.id);
         out[o + 12] = b.is_static ? 0.55f : (0.35f + 0.05f * static_cast<float>(i % 6));
         out[o + 13] = b.is_static ? 0.58f : 0.65f;

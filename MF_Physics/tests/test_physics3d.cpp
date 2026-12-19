@@ -254,6 +254,61 @@ void test_normal_invariant() {
     }
 }
 
+// ── 三维「斜面 + 圆形内轨」模型：球从斜面静止释放 → 内轨绕行 ─────────────
+void test_track_loop_3d() {
+    World3D w;
+    w.ground_enabled = true;
+    w.ground_friction = 0.0;
+    const double kPi = 3.14159265358979323846;
+    const double th = 30.0 * kPi / 180.0;
+    const double r = 1.0, h = 2.5, Rb = 0.05, yb = Rb + 0.05, cy = yb + r;
+    const double sx = std::sin(th), cx = std::cos(th);
+    const double ptx = -r * sx, pty = yb + r * (1.0 - cx);
+    const double s = (yb + h - pty) / sx;
+    const double qx = ptx - s * cx, qy = yb + h;
+    const double fx = ptx - Rb * sx, fy = pty - Rb * cx;
+    const double mid = 2.7;
+    const double mfx = fx - mid * cx, mfy = fy + mid * sx;
+    const double bx = mfx - sx * 0.1, by = mfy - cx * 0.1;
+
+    Body3D box = make_box(bx, by, 0.0, {3.0, 0.1, 1.0}, 1.0);
+    box.is_static = true;
+    box.friction_kinetic = 0.0;
+    box.friction_static = 0.0;
+    box.restitution = 0.0;
+    box.orientation = quat_from_axis_angle({0.0, 0.0, 1.0}, -th);
+    w.add_body(box);
+
+    Body3D tr = mf::r3::make_track(0.0, cy, 0.0, r + Rb);
+    tr.friction_kinetic = 0.0;
+    tr.friction_static = 0.0;
+    tr.restitution = 0.0;
+    w.add_body(tr);
+
+    Body3D ball = make_sphere(qx, qy, 0.0, Rb, 1.0);
+    ball.friction_static = 0.0;
+    ball.friction_kinetic = 0.0;
+    ball.restitution = 0.0;
+    ball.angular_damping = 0.0;
+    w.add_body(ball);
+
+    double minRho = 1e9, maxYinLoop = -1e9;
+    for (int i = 0; i < 4000; ++i) {
+        w.step(0.001, 4);
+        const Body3D& b = w.bodies[2];
+        const double rho = std::sqrt(b.position.x * b.position.x +
+                                     (b.position.y - cy) * (b.position.y - cy));
+        if (i > 800 && rho < minRho) minRho = rho;
+        if (rho < 1.2 && b.position.y > maxYinLoop) maxYinLoop = b.position.y;
+    }
+    const Body3D& b = w.bodies[2];
+    printf("   [3d track] minRho=%.4f maxYinLoop=%.4f end=(%.3f,%.3f,%.3f)\\n", minRho, maxYinLoop,
+           b.position.x, b.position.y, b.position.z);
+    check(w.all_finite(), "3D 内轨：状态有限");
+    check(std::fabs(minRho - 1.0) < 0.05, "3D 内轨：绕行时球心半径应约等于 r");
+    check(maxYinLoop > cy + r - 0.2, "3D 内轨：应能到达最高点附近");
+}
+
 }  // namespace
 
 int main() {
@@ -264,6 +319,7 @@ int main() {
     test_sphere_slides_on_incline();
     test_determinism();
     test_inertia_tensor();
+    test_track_loop_3d();
     test_normal_invariant();
 
     std::cout << "test_physics3d: " << g_passed << " 通过, " << g_failed << " 失败\n";
