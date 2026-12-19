@@ -169,15 +169,22 @@ public:
                 if (b.is_static || b.shape != Shape3D::Sphere) continue;
                 const double dx = b.position.x - t.position.x;
                 const double dy = b.position.y - t.position.y;
+                const double dz = b.position.z - t.position.z;
                 const double rho = std::sqrt(dx * dx + dy * dy);
                 if (rho <= 1e-12) continue;
+                // 只在圆环**内侧**接触（内轨）；圆环是一条曲线，不是管道
+                if (rho >= R) continue;
                 const double r_in = R - b.radius;
                 if (r_in <= 0.0) continue;
-                if (rho < r_in - 1e-9) continue;   // 圈内不接触
-                if (rho > R + 1e-9) continue;      // 圈外不接触
-                const Vec3 n{dx / rho, dy / rho, 0.0};
-                const double vn = dot(b.velocity, n);
-                if (vn <= 0.0) continue;           // 不是向外顶
+                // 到圆环曲线的距离：环上最近点（rho=R 处）到球心的向量
+                const Vec3 e{(rho - R) * (dx / rho), (rho - R) * (dy / rho), dz};
+                const double dist = length(e);
+                if (dist >= b.radius) continue;   // 没碰到线
+                if (dist < 1e-12) continue;
+                const Vec3 n = e * (1.0 / dist);  // 环上最近点 → 球心（指向圆心一侧）
+                // 只有向外顶（沿 −n 压向圆环）才算接触
+                const double vout = -dot(b.velocity, n);
+                if (vout <= 0.0) continue;
                 {
                     double rel = std::atan2(dy, dx) - t.arc_start;
                     const double two_pi = 2.0 * 3.14159265358979323846;
@@ -185,23 +192,22 @@ public:
                     while (rel >= two_pi) rel -= two_pi;
                     if (rel > t.arc_sweep) continue;
                 }
-                const double corr = rho - r_in;
-                b.position.x -= n.x * corr;
-                b.position.y -= n.y * corr;
-                b.position.z = t.position.z;   // 约束在轨道平面
-                b.velocity.z = 0.0;
+                // 位置修正：把球推离圆环（沿 n 指向圆心一侧）
+                b.position += n * (b.radius - dist);
+                // 法向冲量：去掉压向圆环的速度分量
                 double jn = 0.0;
                 {
-                    const double v2 = dot(b.velocity, n);
+                    const double v2 = -dot(b.velocity, n);
                     if (v2 > 0.0) {
                         jn = b.mass * v2;
-                        b.velocity -= n * v2;
+                        b.velocity += n * v2;
                     }
                 }
+                // 切向摩擦：接触点在球的 −n 一侧（朝圆环）；用轨道自身的摩擦系数
                 if (jn > 0.0) {
-                    const Vec3 rc = n * b.radius;
+                    const Vec3 rc = n * (-b.radius);
                     const Vec3 vc = b.velocity + cross(b.angular_velocity, rc);
-                    const Vec3 tau{-n.y, n.x, 0.0};
+                    const Vec3 tau{-dy / rho, dx / rho, 0.0};   // 圆周切向（逆时针）
                     const double vt = dot(vc, tau);
                     const Vec3 rcxt = cross(rc, tau);
                     const double k = b.inv_mass() +
