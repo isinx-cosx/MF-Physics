@@ -280,6 +280,9 @@ void test_track_loop_3d() {
     w.add_body(box);
 
     Body3D tr = mf::r3::make_track(0.0, cy, 0.0, r + Rb);
+    // 开口弧段（过山车回环式）：入口 = 斜面切点 −(90+θ)°，逆时针扫 350°（留 10° 出口间隙）
+    tr.arc_start = -(90.0 + 30.0) * kPi / 180.0;
+    tr.arc_sweep = 350.0 * kPi / 180.0;
     tr.friction_kinetic = 0.0;
     tr.friction_static = 0.0;
     tr.restitution = 0.0;
@@ -305,8 +308,9 @@ void test_track_loop_3d() {
     printf("   [3d track] minRho=%.4f maxYinLoop=%.4f end=(%.3f,%.3f,%.3f)\\n", minRho, maxYinLoop,
            b.position.x, b.position.y, b.position.z);
     check(w.all_finite(), "3D 内轨：状态有限");
-    check(std::fabs(minRho - 1.0) < 0.05, "3D 内轨：绕行时球心半径应约等于 r");
     check(maxYinLoop > cy + r - 0.2, "3D 内轨：应能到达最高点附近");
+    // 内轨是**开口弧段**：过了最高点、走到出口后不再被约束在圆上，最小半径应明显偏离 r
+    check(minRho < 0.97, "3D 内轨：过顶后应从出口离开（不再被约束在圆上）");
 }
 
 }  // namespace

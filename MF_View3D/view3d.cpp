@@ -386,9 +386,12 @@ static void build_problem_scene() {
         bx, by, -th);
     call("world3d_add_box", args);
 
-    // 圆形内轨（竖直平面 xy 内）
+    // 圆形内轨（竖直平面 xy 内）：**开口弧段**（像过山车回环：入口 → 绕一圈 → 出口），不封闭。
+    // 入口 = 斜面切点（角度 −(90+θ)），从入口起逆时针扫 350°，留 10° 缺口作出入口间隙。
+    const double entryDeg = -(90.0 + 30.0);   // θ = 30° → −120°
     std::snprintf(args, sizeof(args),
-        R"({"x":0,"y":%.4f,"z":0,"radius":%.4f})", cy, r + Rb);
+        R"({"x":0,"y":%.4f,"z":0,"radius":%.4f,"arc_start_deg":%.1f,"arc_deg":350.0})",
+        cy, r + Rb, entryDeg);
     call("world3d_add_track", args);
 
     // 小球：静止释放
