@@ -519,6 +519,12 @@ private:
             const double overlap = ra + rb - dist;
             if (overlap < 0.0) return false;  // 该轴分离 → 整体不相交
 
+            // 边-边（叉积）轴加偏置：只有当它**明显**比面轴更小时才采用。
+            // 不加的话：两个几乎平行的盒子，经过微小转动后叉积轴会以极微弱的
+            // 优势胜出 → 退化成单点边-边接触 → 单点受力产生力矩 → 盒子倾倒
+            // （实测"上盒被压穿"的真正原因：maxContacts=1、姿态四元数转到了 76°）。
+            if (k == 2 && overlap > best - 1e-3) return true;
+
             if (overlap < best) {
                 best = overlap;
                 best_l = l;
@@ -698,6 +704,9 @@ private:
                 } else if (a.shape == Shape3D::Box && b.shape == Shape3D::Sphere) {
                     push_sphere_box(out, static_cast<int>(j), static_cast<int>(i));
                 }
+                // 盒-盒仍未接入：实测（test_box_stack 诊断）首次接触后每步只有 1 个
+                // 接触点、姿态四元数持续转动、最终倾倒下沉到 y≈−2.97。
+                // 已给 SAT 的边-边轴加偏置（见 sat_box_box），仍不足以稳定。
                 // 盒-盒：SAT 与顶点流形已实现，但叠放仍会压穿
                 // （实测 2.8 s 后顶盒降到 y = -1.3，说明接触生效但净效果向下）。
                 // 未定位前不接入 —— 宁可显式缺失，不要静默错碰撞。
