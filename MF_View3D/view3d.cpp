@@ -425,6 +425,22 @@ int main() {
         return 1;
     }
 
+    // 窗口图标：exe 同目录的 icon.ico（与主程序同一张图，见 MF_Physics.Host.Rust/icons/icon.ico）
+    {
+        wchar_t exe_path[MAX_PATH] = {0};
+        GetModuleFileNameW(nullptr, exe_path, MAX_PATH);
+        std::wstring dir(exe_path);
+        const size_t cut = dir.find_last_of(L"\\/");
+        if (cut != std::wstring::npos) dir.resize(cut + 1);
+        const std::wstring icon_path = dir + L"icon.ico";
+        HICON ico = static_cast<HICON>(
+            LoadImageW(nullptr, icon_path.c_str(), IMAGE_ICON, 0, 0, LR_LOADFROMFILE));
+        if (ico) {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG, reinterpret_cast<LPARAM>(ico));
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(ico));
+        }
+    }
+
     // 交换链按**客户区实际像素**建，而不是按逻辑尺寸 kW/kH。
     // 125% 缩放下两者差 1.25 倍，用逻辑尺寸建会导致画面被拉伸。
     RECT client = {};

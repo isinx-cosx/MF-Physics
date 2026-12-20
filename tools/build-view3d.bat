@@ -47,6 +47,7 @@ link /nologo /OUT:"%OUT%\mf-view3d.exe" "%OBJ%\*.obj" d3d11.lib dxgi.lib d3dcomp
 if errorlevel 1 goto fail
 
 if exist "%ROOT%\MF_Physics\build\bin\mf_physics.dll" copy /y "%ROOT%\MF_Physics\build\bin\mf_physics.dll" "%OUT%\" >nul
+if exist "%ROOT%\MF_View3D\icon.ico" copy /y "%ROOT%\MF_View3D\icon.ico" "%OUT%\" >nul
 
 echo [ok] %OUT%\mf-view3d.exe
 exit /b 0
